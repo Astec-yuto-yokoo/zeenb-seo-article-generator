@@ -1,6 +1,7 @@
 // 最終統合エージェント
 import { BaseProofreadingAgent } from './BaseAgent';
 import type { AgentResult, Issue, Suggestion, IntegrationResult, SourceInsertion } from './types';
+import { hostOf, isTrustedSourceDomain } from '../../utils/sourceDomains';
 
 export class IntegrationAgent extends BaseProofreadingAgent {
   constructor() {
@@ -99,6 +100,37 @@ export class IntegrationAgent extends BaseProofreadingAgent {
       }
     }
     
+    // ─── 点数に関係なく不合格にする条件（点数の合計で誤りが相殺されないようにする） ───
+    // 1. 主張単位ファクト検証・機械チェックで重大な問題（重要度Aの事実誤り等）が1件でもある
+    //    （機械チェックは誤検出の可能性があるため critical を出さない設計。実質は主張単位ファクト検証の critical で判定）
+    //    （他エージェントの critical は従来どおり点数と自動修正で扱う。誤検出で常に不合格になるのを避けるため）
+    // 2. 主張単位ファクト検証が完了していない（エラー・タイムアウト＝未検証）
+    const blockingReasons: string[] = [];
+    let verifiedCriticalCount = 0;
+    for (const r of agentResults) {
+      if (r.agentType !== 'claim-verification' && r.agentType !== 'deterministic-lint') continue;
+      if (r.status !== 'success' && r.status !== 'partial-success') continue;
+      verifiedCriticalCount += r.issues.filter(i => i.severity === 'critical').length;
+    }
+    if (verifiedCriticalCount > 0) {
+      blockingReasons.push(`事実確認で重大な誤りが${verifiedCriticalCount}件あります`);
+    }
+    const claimResult = agentResults.find(r => r.agentType === 'claim-verification');
+    if (claimResult && claimResult.status !== 'success' && claimResult.status !== 'partial-success') {
+      blockingReasons.push(
+        `主張単位ファクト検証が完了していません（${claimResult.status}${claimResult.error ? '：' + claimResult.error : ''}）`
+      );
+    }
+    let overallScore = regulationScore.total;
+    if (blockingReasons.length > 0) {
+      passed = false;
+      passReason = '不合格: ' + blockingReasons.join(' / ');
+      // 自動フロー（75点以上で次工程へ進む判定）を通さないよう、合格ライン未満に抑える
+      if (overallScore >= 75) {
+        overallScore = 74;
+      }
+    }
+
     // 推奨アクション
     let recommendation: 'publish' | 'revise' | 'reject';
     if (passed && criticalIssues.length === 0) {
@@ -150,7 +182,8 @@ export class IntegrationAgent extends BaseProofreadingAgent {
         // URLが存在すればOK
         const hasUrl = u.url && u.url.length > 0;
         const isOk = !u.status || u.status === 'ok';
-        return hasUrl && isOk;
+        // 出典挿入も検証済みリンクの方針に合わせ、官公庁等の一次情報ドメインだけに限る
+        return hasUrl && isOk && isTrustedSourceDomain(hostOf(u.url));
       })
       .map((u: any) => ({
         elementIndex: u.elementIndex,  // 要素番号を保持
@@ -185,8 +218,9 @@ export class IntegrationAgent extends BaseProofreadingAgent {
     }
     
     return {
-      overallScore: regulationScore.total,
+      overallScore,
       passed,
+      blockingReasons,
       passReason,  // 合格理由を追加
       previousScore, // 前回スコアを記録
       agentResults,
@@ -224,6 +258,12 @@ export class IntegrationAgent extends BaseProofreadingAgent {
       total: 0              // 100点満点
     };
 
+    // ファクトチェック系・信頼性系は「成功したエージェントの平均」で換算する（後段）
+    let factSum = 0;
+    let factCount = 0;
+    let relSum = 0;
+    let relCount = 0;
+
     // 各エージェントの結果からスコアを計算
     for (const result of agentResults) {
       if (result.status !== 'success' && result.status !== 'partial-success') continue;
@@ -235,13 +275,15 @@ export class IntegrationAgent extends BaseProofreadingAgent {
         case 'numbers-stats':
         case 'dates-timeline':
         case 'facts-cases':
-          // ファクトチェック系（各11.25点、合計45点）
-          scores.factChecking += weight * 11.25;
+          // ファクトチェック系（成功したエージェントの平均 × 45点）
+          factSum += weight;
+          factCount++;
           break;
         case 'citations':
         case 'technical':
-          // 信頼性・引用系（各12.5点、合計25点）
-          scores.reliability += weight * 12.5;
+          // 信頼性・引用系（成功したエージェントの平均 × 25点）
+          relSum += weight;
+          relCount++;
           break;
         case 'company':
           // 自社サービスエージェント
@@ -256,6 +298,11 @@ export class IntegrationAgent extends BaseProofreadingAgent {
           break;
       }
     }
+
+    // 失敗・タイムアウトしたエージェントは「未検証」であって「悪い記事」ではないため、0点では数えず成功分の平均で換算する
+    // （全エージェントが成功した場合は従来の配点と同じ）。未検証の扱いは主張単位ファクト検証の完了有無で別途判定する（blockingReasons）
+    scores.factChecking += factCount > 0 ? (factSum / factCount) * 45 : 0;
+    scores.reliability = relCount > 0 ? (relSum / relCount) * 25 : 0;
 
     // factChecking は 45点 が上限（社内ライブラリ照合ボーナスを含めても超えない）
     scores.factChecking = Math.min(scores.factChecking, 45);
@@ -308,7 +355,8 @@ export class IntegrationAgent extends BaseProofreadingAgent {
         // URLが存在すればOK
         const hasUrl = u.url && u.url.length > 0;
         const isOk = !u.status || u.status === 'ok';
-        return hasUrl && isOk;
+        // 出典挿入も検証済みリンクの方針に合わせ、官公庁等の一次情報ドメインだけに限る
+        return hasUrl && isOk && isTrustedSourceDomain(hostOf(u.url));
       })
       .map((u: any) => ({
         elementIndex: u.elementIndex,  // 要素番号を保持

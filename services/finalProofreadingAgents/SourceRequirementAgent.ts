@@ -206,19 +206,15 @@ ${possibleSourceElements.length > 0 ? possibleSourceElements.join(', ') : 'な�
         }
       } else {
         console.error('❌ SourceRequirementAgent: resultが未定義');
-        // constの再代入エラーを回避
-        return { score: 50, issues: [], suggestions: [], confidence: 50 };
+        // 仮スコアは返さない（未検証を合格点に見せかけないため）
+        throw new Error('SourceRequirementAgent: 応答の解析結果が空です');
       }
 
       return result;
     } catch (error) {
       console.error('出典必要性判定エラー:', error);
-      return {
-        score: 50,
-        issues: [],
-        suggestions: [],
-        confidence: 50
-      };
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }

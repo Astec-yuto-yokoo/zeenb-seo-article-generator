@@ -1120,6 +1120,10 @@ const { getSitePages, clearCache: clearSitePageCache } = require("./api/site-pag
 app.get("/api/site-pages", getSitePages);
 app.post("/api/site-pages/clear-cache", clearSitePageCache);
 
+// Geminiグラウンディング出典（grounding-api-redirect）の実URL解決（ファクトシート用）
+const { resolveRedirectsHandler } = require("./api/resolve-redirects.js");
+app.post("/api/resolve-redirects", resolveRedirectsHandler);
+
 // 参考資料（独自情報ソース）APIエンドポイント
 const {
   getMulterUpload,

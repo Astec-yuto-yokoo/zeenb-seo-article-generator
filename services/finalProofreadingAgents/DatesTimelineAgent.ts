@@ -67,13 +67,9 @@ ${content}
       const response = await this.callGPT5(prompt, true);
       return this.parseResponse(response);
     } catch (error) {
-      console.error("日付チェックエラー:", error);
-      return {
-        score: 85,
-        issues: [],
-        suggestions: [],
-        confidence: 70,
-      };
+      console.error('日付チェックエラー:', error);
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }

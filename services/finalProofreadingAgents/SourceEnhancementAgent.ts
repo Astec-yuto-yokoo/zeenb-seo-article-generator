@@ -340,15 +340,8 @@ URL: [見つかったURL（https://から始まる完全な形式）またはnot
         };
       }
       
-      // 部分結果もない場合はデフォルト値
-      console.log(`❌ 部分結果なし、デフォルト値を返します`);
-      return {
-        score: 50,
-        issues: [],
-        suggestions: [],
-        confidence: 40,
-        verified_urls: []
-      };
+      // 部分結果もない場合は仮スコアを返さずエラーにする
+      throw error;
     }
   }
 }

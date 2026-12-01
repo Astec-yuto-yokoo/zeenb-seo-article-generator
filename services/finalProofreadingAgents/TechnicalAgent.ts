@@ -62,13 +62,9 @@ ${content}
       const response = await this.callGPT5(prompt, true, context);
       return this.parseResponse(response);
     } catch (error) {
-      console.error("技術仕様チェックエラー:", error);
-      return {
-        score: 80,
-        issues: [],
-        suggestions: [],
-        confidence: 70,
-      };
+      console.error('技術仕様チェックエラー:', error);
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }

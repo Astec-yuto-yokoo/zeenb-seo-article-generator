@@ -68,13 +68,9 @@ ${content}
       const response = await this.callGPT5(prompt, true);
       return this.parseResponse(response);
     } catch (error) {
-      console.error("数値チェックエラー:", error);
-      return {
-        score: 80,
-        issues: [],
-        suggestions: [],
-        confidence: 60,
-      };
+      console.error('数値チェックエラー:', error);
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }

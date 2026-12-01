@@ -229,6 +229,22 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
 - `components/ArticleWriter.tsx` — 記事プレビュー下に折りたたみ式「H2セクション単位で修正」パネル
 - 修正後は `fixWordPressListBlocks()` / `fixWordPressTableBlocks()` で自動整形
 
+## 事実確認の仕組み（絶対厳守）
+
+執筆AI（Claude）は検索ツールを持たない。記憶だけで書かせると、過年度の制度名（例: 2026年に「住宅省エネ2025キャンペーン」）・実在しない制度名・補助対象の誤り・申請時期の誤り・創作した出典名が混入する（実際に発生）。以下の仕組みで防ぐ。**削除・無効化・緩和してはならない**。
+
+- **ファクトシート**（`services/factSheetService.ts` の `buildFactSheet()`）: `generateArticleV3()` が執筆前に実行（`WritingRequest.useFactSheet`、既定 true）。論点抽出（最大5件）→ 論点ごとに Gemini＋`googleSearch` で調査 → `groundingChunks` の実URLで出典を特定（`groundingSupports` で事実と対応づけ）。検索せずに答えた事実は、申告出典が一次情報ドメインで、検索APIで同ドメイン・同題名のページを確認できた場合だけ採用。確認できない論点は「一般論にとどめる」指示で執筆へ渡す。生成呼び出しはすべてタイムアウト付き。失敗しても執筆は止めない（安全側ルールで書く）
+- **出典URL解決**: `POST /api/resolve-redirects`（`server/api/resolve-redirects.js`）が grounding-api-redirect URL の `Location` を読んで実URLを返す。**SSRF対策で `https://vertexaisearch.cloud.google.com/grounding-api-redirect/` 以外は受け付けない（この制限を外さないこと）**。`scraping-server.js` と Cloud Run 用の `scraping-server-full.js` の両方に登録する
+- **執筆プロンプト**（`writingAgentV3.ts` の `buildFactHandlingRules()`）: 本日の日付を必ず渡す。制度名・年度・法令の内容・公的数値はファクトシート記載分のみ。出典はファクトシートの「出典表記」をそのまま使う。**「出典を最低N箇所」「各H2に定量値」のような出典・数値のノルマを復活させない**（材料なしでノルマを課すと出典名や数値の捏造を誘発する）
+- **出典リンク付与**（`searchAndInsertCitationLinks()`）: ファクトシートのURL優先。無い場合は検索上位から「一次情報ドメイン（`utils/sourceDomains.ts` の `isTrustedSourceDomain`）」「出典ラベルの組織名とドメインが一致（`orgMatchesDomain`）」「題名の重なり0.5以上」を満たすものだけリンクし、満たさなければリンクしない。自治体・団体など対応表に無い組織名（例:「（横浜市）」）は検索クエリに含め、検索結果の題名か抜粋にその名前があることを条件にする（別の自治体の同名制度にリンクしないため）。ファクトシートとの照合は題名の対称類似度0.8以上＋組織一致で行い、包含関係だけ（「建設業法」と「建設業法施行令」）では一致としない。**検索1位を無条件にリンクする旧方式に戻さない**（「民法第611条（法務省）」がウィキブックスにリンクされた）。都道府県・市区町村は `ORG_DOMAIN_MAP` に登録しない（「東京都世田谷区」→ city.setagaya.lg.jp のようにラベルからドメインを決められない）
+- **自社の最上級表現**: 「遮熱塗料シェアNo.1」等は `services/companyMasterData.ts` の `BRAND_CLAIMS` で管理し、`basis`（調査機関・対象・調査年の注記）が空の間はプロンプトに渡さない（景品表示法の優良誤認リスク）。プロンプトにNo.1表記を直書きしない
+- **最終校閲**:
+  - `ClaimVerificationAgent`（gpt-5）: 記事から主張を最大24件抽出（制度・法令・最上級・出典を優先、費用系は4件まで）→4件ずつWeb検索付きで判定（正確／おおむね正確／不正確／誤り／公的根拠なし／未検証、重要度A/B/C）。重要度A＝critical。ただし「公的根拠なし」（業者目安）は critical にしない。通信エラー等で検証できなかった主張は minor（自動修正で削除させない）。全バッチを並列実行し、制限時間は全体25分・1リクエスト10分（SDK再試行1回）。**gpt-5-mini に戻さない**（2025年版の制度名や「着工前申請が原則」を正確と誤判定した）。処理時間は1記事あたり約5〜6分（Phase 1 内で並列実行）
+  - `DeterministicLintAgent`（`utils/articleFactLint.ts`）: 出典ラベル×リンク先ドメイン（自社資料の出典は対象外）、本日より古い年度の制度名、本文と表の金額の食い違い、根拠注記のないNo.1表記（シェア・業界・売上・満足度等に付くものだけ）をコードで検出。年度は会計年度（4月始まり）で比較する（1〜3月の前年度の制度を古いと誤判定しない）。金額の食い違いは「同じH2・行の金額セルが1つ・同じ工事の種類」の場合だけ major（自動修正の対象）とし、それ以外は minor、工事の種類が異なる（外壁と屋根など）場合は比較しない。機械チェックは誤検出がありうるため critical を出さない
+  - `IntegrationAgent`: 上記2つの critical が1件でもある、または主張単位ファクト検証がエラー・タイムアウトの場合は `passed=false`・`blockingReasons` を設定し、`overallScore` を74点以下に抑える（自動フローの75点判定を通さない）。ファクト系・信頼性系の点数は成功したエージェントの平均で換算する（失敗＝未検証を0点扱いしない。全成功時は従来と同じ）。CitationsAgent 由来の出典挿入（`sourceInsertions`）も一次情報ドメインに限る。自動修正できる問題が無いまま不合格の場合、`ArticleWriter.tsx` は理由をアラート表示して止める（黙って止めない）
+  - **エージェントのエラー時に仮スコア（ランダム点・固定点・「デモ」指摘）を返してはならない**。`BaseAgent.callGPT5()` / `parseResponse()` / 各エージェントの catch は例外を投げ、`execute()` が `status: "error"` にする。APIキー未設定時も `status: "error"`（未検証を合格に見せない）
+- 3プロジェクト共通反映対象（apaman / zeenb / factory）。`/api/resolve-redirects` のバックエンドポートは各プロジェクト固有
+
 ## 処理フロー
 
 ```
@@ -237,13 +253,15 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
   → 構成生成V2（outlineGeneratorV2 → outlineCheckerV2）
   → [任意] 構成案H2修正（reviseOutlineSection）
   → [自動] BOX画像取得（boxImageService → /api/box-images）
-  → 執筆（writingAgentV3: Claude Opus 4.8 ストリーミング、目標6000〜8000文字、BOX画像自動挿入。事実確認は構成段階＋最終校閲に委譲）
+  → ファクトシート（factSheetService: 補助金・法令・公的統計等の論点をGemini＋Google検索で確認し、出典URL付きの事実リストを作成）
+  → 執筆（writingAgentV3: Claude Opus 4.8 ストリーミング、目標6000〜8000文字、BOX画像自動挿入。制度名・年度・法令・公的数値はファクトシートの範囲だけで書く）
+  → 出典リンク付与（ファクトシートのURL優先／無ければ信頼ドメイン＋組織名一致の検索結果のみ）
   → 執筆チェック（writingCheckerV3）
   → [任意] 本文H2修正（reviseArticleH2Section）
   → 最終校閲マルチエージェント
-      Phase 1（並列）: 7専門エージェント
+      Phase 1（並列）: 7専門エージェント＋主張単位ファクト検証＋機械チェック
       Phase 2（順次）: 出典エージェント3個 + 社内ライブラリ照合（Dify Workflow）
-      Phase 3（統合）: IntegrationAgent（75点以上で合格）
+      Phase 3（統合）: IntegrationAgent（75点以上で合格。ただし事実確認の重大な誤り・検証未完了は点数に関係なく不合格）
   → 記事修正（人間確認後ボタン押下時のみ）
 ```
 

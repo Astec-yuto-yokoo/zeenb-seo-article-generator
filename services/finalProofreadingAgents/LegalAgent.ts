@@ -66,13 +66,9 @@ ${content}
       const response = await this.callGPT5(prompt, true);
       return this.parseResponse(response);
     } catch (error) {
-      console.error("法令チェックエラー:", error);
-      return {
-        score: 90,
-        issues: [],
-        suggestions: [],
-        confidence: 75,
-      };
+      console.error('法令チェックエラー:', error);
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }

@@ -129,6 +129,11 @@ const authenticate = (req, res, next) => {
 app.use("/api", authenticate);
 app.use("/api", apiLimiter);
 
+// Geminiグラウンディング出典（grounding-api-redirect）の実URL解決（ファクトシート用）
+// scraping-server.js と同じ。Cloud Run（Dockerfile は本ファイルを起動）でも 404 にならないよう登録する
+const { resolveRedirectsHandler } = require("./api/resolve-redirects.js");
+app.post("/api/resolve-redirects", resolveRedirectsHandler);
+
 // Google Search API設定
 const GOOGLE_API_KEY =
   process.env.GOOGLE_API_KEY || process.env.VITE_GOOGLE_API_KEY;

@@ -3,7 +3,9 @@
 //
 // 現在の実装状況:
 // - 執筆モデルは Claude Opus 4.8（ストリーミング受信）
-// - 事実確認は構成段階のGeminiグラウンディング＋最終校閲に委譲（執筆時の検索は行わない）
+// - 執筆AIは検索ツールを持たないため、執筆前に factSheetService でファクトシート（Gemini＋Google検索で
+//   確認した出典URL付きの事実リスト）を作り、制度名・年度・法令・公的数値はその範囲だけで書かせる
+// - 出典リンクはファクトシートのURL優先。無い場合は信頼ドメイン＋組織名一致の検索結果だけを付与する
 // - カスタムインストラクション機能を強化
 // - 構成生成・チェック・修正は引き続きGemini（generateSectionV3もGeminiのまま）
 
@@ -16,6 +18,23 @@ import type { ImageAsset } from "./boxImageService";
 import { buildImageContext } from "./contextBuilder";
 import { buildProductRecommendationText } from "./productRecommendationConfig";
 import { numberArticleHeadings } from "../utils/headingNumberer";
+import { buildFactSheet, formatFactSheetForPrompt, factCitationLabel, getTodayLabel } from "./factSheetService";
+import type { FactSheet } from "./factSheetService";
+import { getBrandStrengthForArticle } from "./companyMasterData";
+import {
+  hostOf,
+  isTrustedSourceDomain,
+  isBlockedDomain,
+  orgMatchesDomain,
+  isLawCitation,
+  extractOrgNames,
+  unknownOrgNames,
+  titleOverlap,
+  titleSimilarity,
+  bigramCount,
+  citationTitlePart,
+  stripSiteSuffix,
+} from "../utils/sourceDomains";
 import { wrapAnnotationsInSmall } from "../utils/annotationFormatter";
 // latestAIModelsは汎用化のため削除
 
@@ -93,6 +112,9 @@ async function callGeminiWithRetry<T>(
   throw lastError;
 }
 
+// 自社訴求の文言（No.1表記は根拠注記が登録されている場合のみ）
+const BRAND_STRENGTH = getBrandStrengthForArticle();
+
 // SEOコンテンツ執筆のカスタムインストラクション（三段セルフリファイン + ファクトチェック強化版）
 const WRITING_INSTRUCTIONS = `
 meta:
@@ -116,7 +138,7 @@ identity:
   output_style:
     - "本文ではH3の事例として1〜3文で要約"
     - "主要数値を含む意味のあるフレーズ全体を<strong>で強調（例：<strong>業務時間を24時間から10秒に短縮</strong>）。数値だけの太字は禁止"
-    - "出典は本文近傍にdofollowでリンク付き明記（タイトル/年）"
+    - "出典はファクトシートの「出典表記」を本文近傍にテキストで明記（リンクはシステムが付与）"
   fallback: "該当がない場合は自社実績セクションを省略し、CTAのみ残す"
 
 language:
@@ -292,8 +314,8 @@ citation:
     - 出典は引用した段落の直後に配置すること（段落末でなく、独立した<p>タグで記載）
     - 【重要】<a>タグやhref属性は一切使用しないこと。出典名のテキストのみ記載する
   rules: |
-    ■ 統計・法令・制度・調査結果を引用した箇所には必ず出典を付けること。出典の省略は禁止。
-    ■ 記事全体で最低3箇所以上の出典を記載すること。
+    ■ 統計・法令・制度・調査結果は【ファクトシート】に記載された事実だけを書き、その段落の直後に該当F番号の「出典表記」をそのまま付けること（タイトル・組織名の言い換えは禁止）
+    ■ ファクトシートにない出典名・ページ名・組織名を記憶から作ってはならない。出典の個数ノルマはない（該当がなければ0件でよい）
   self_data: "添付ファイル・自社実績も一次情報として使用可（数値・条件を明記）"
 
 images_tables:
@@ -370,13 +392,14 @@ conclusion_section_rule: |
 
     ■ お問い合わせ誘導の書き方（まとめ末尾に必ず含める）
     記事テーマの文脈から自然にサービス紹介へつなげること。以下のポイントを織り込む：
-    - アステックペイントの強み：「遮熱塗料シェアNo.1の塗料メーカーが運営」「診断〜施工〜アフターまで一貫サポート」
+    - アステックペイントの強み：${BRAND_STRENGTH.strength}
+    - 【表示ルール】${BRAND_STRENGTH.rule}
     - 低圧力なトーン：「お気軽にご相談ください」「小さなお悩みもお気軽に」
     - 【重要】お問い合わせフォームへのリンク（<a>タグ）は挿入しないこと。記事の最後尾にフォームが埋め込まれるため、本文中のリンクは不要。
 
     【OK例】
     - 「修繕は『コスト』ではなく建物の『投資』です。まずは建物の現状を正しく把握することが第一歩です。」
-    - 「アステックペイントでは、遮熱塗料シェアNo.1の塗料メーカーとして、診断から施工・アフターフォローまで一貫してサポートしています。小さなお悩みでもお気軽にご相談ください。」
+    - ${BRAND_STRENGTH.example}
 
     【NG例】
     - 記事内容と無関係な売り込み
@@ -393,11 +416,11 @@ research_policy:
     - "自社一次資料"
   rules:
     - "年・数値・条件を本文に明記（例：時点YYYY年MM月/分母/単位）"
-    - "Web参照/ファイル参照は能動的に実施。不一致は一次情報を採用"
+    - "執筆時にWeb参照はできない。事実の根拠はファクトシートと提供資料のみ。記憶だけを根拠に制度名・年度・数値・法令解釈を書かない"
     - "統計/白書は最新版優先（なければ最新版−1版まで）"
     - "法令は施行日・改正日を明記"
     - "企業数値は出典の期（年度/四半期）を明記"
-  combine_sources: "常にWeb上の一次情報＋プロジェクト内ファイルの両方を参照し、最新性と正確性を担保"
+  combine_sources: "ファクトシート（Google検索で確認済みの一次情報）＋プロジェクト内ファイルだけを根拠にし、最新性と正確性を担保"
   freshness: "年次が絡む数値・制度・市場動向は最新年を優先し、日付を本文に明記"
   citation_style: "※出典元：タイトル（組織名・年） のテキストフォーマットで統一（リンク不要）"
   conflict_resolution: "出典間で不一致があれば一次資料（法令/公式）を優先し、前提を注記"
@@ -523,7 +546,7 @@ self_refine:
       role: "プロのアナリスト"
       input: "draft_text"
       checks:
-        - "ファクト整合: 一次情報で裏取り（年・数値・出典を明記）"
+        - "ファクト整合: ファクトシート・提供資料と照合し、裏付けのない制度名・年度・数値・法令解釈・傾向の断定を削除"
         - "見出しごとに『冒頭2文で結論』『数値/条件/手順/事例のいずれか』"
         - "一文≤130字、平均50–80字、2–4文/段落"
         - "強調<strong>は各見出し1–3箇所・過剰10%未満。数値や単語だけでなく意味のあるフレーズ全体を囲む"
@@ -532,9 +555,9 @@ self_refine:
         - "entity_numeric_extraction: 下書きから全『固有名詞／日付／数値表現（%・人・社・円・件・年・時間など）』を抽出し fact_ledger に記録"
         - "name_check: 公式表記・英名・略称を一次情報で確認（省庁名、企業名、製品名、法令名、IR正式名）"
         - "quant_check: 数値の桁・単位・換算・割合計算・時点（YYYY年MM月DD日）を検算。分母の明記がない率はNG"
-        - "source_verify: 一次情報で裏取り。二次情報は補助のみ"
-        - "citation_map: 主張→出典(タイトル/組織名/年)の対応表を作成。記事全体で最低3箇所以上の出典を確保。URLリンクは不要、出典名テキストのみ記載"
-        - "contradiction_scan: セクション間で名称・数値の不一致を検出し review_notes に修正指示"
+        - "source_verify: ファクトシート・提供資料で裏付けできない主張は削除するか一般論に書き換える"
+        - "citation_map: 主張→ファクトシートのF番号と出典表記の対応表を作成。出典表記はファクトシートの文字列をそのまま使う。URLリンクは不要"
+        - "contradiction_scan: セクション間・本文と表の間で名称・数値（費用・戸数・面積・期間・回数）の不一致を検出し review_notes に修正指示"
       deliverables:
         - "review_notes"      # 非表示・修正指示
         - "fact_ledger"       # 非表示・固有名詞/数値台帳
@@ -571,11 +594,11 @@ self_checklist:
   emphasis_links:
     - "[ ] 各見出しの<strong>は1–3箇所、本文全体で10%未満、意味のあるフレーズ全体を囲んでいるか確認"
   examples_minimums:
-    - "[ ] H3の事例を1つ以上（1–3文、定量値を含む）"
+    - "[ ] H3の具体例を1つ以上（1–3文。数値は提供データ・ファクトシート、または記事内の表と同じ『目安』に限る）"
 
 per_heading_requirements:
-  - "各H2: 結論→根拠（数値/条件/手順のいずれか）→近傍出典の順で成立"
-  - "各H2: H3の事例を1つ以上。1〜3文、少なくとも1つの定量値を含む"
+  - "各H2: 結論→根拠（条件/手順/判断基準/裏付けのある数値のいずれか）の順で成立。出典はファクトシートを使った箇所だけに付ける"
+  - "各H2: H3の具体例を1つ以上。1〜3文。根拠のない数値を作って埋めない"
   - "各H2: 固有名詞の初出は公式表記。略称のみの使用は禁止"
 
 internal_guards:
@@ -626,7 +649,28 @@ interface WritingRequest {
   targetCharCount?: number; // 目標文字数（指定なしの場合デフォルト7000、目安6,000〜8,000・上限8,000）
   imageAssets?: ImageAsset[]; // BOX画像アセット（任意）
   sectionReferenceMaterials?: Record<number, string[]>;
+  useFactSheet?: boolean; // ファクトシート（執筆前の一次情報確認）を作るか。既定 true
 }
+
+/**
+ * 執筆プロンプト冒頭に置く「事実の扱い」ルール（最優先）
+ * 執筆AIは検索できないため、記憶で制度名・年度・出典名・業界通説の数値を書かないよう縛る
+ */
+function buildFactHandlingRules(todayLabel: string): string {
+  return `
+【本日の日付】${todayLabel}
+
+【事実の扱い（最優先・厳守）】
+1. 制度名・年度・対象工事・補助額・申請時期、法令の内容（条文の効果・要件）、公的統計、公的基準（許可要件など）は、下記【ファクトシート】に記載がある場合だけ書く。構成案の執筆メモに書かれていても、ファクトシートで裏付けられないものは具体名・数値・年度を出さない
+2. ファクトシートにない論点は「制度の内容や申請時期は年度・自治体ごとに異なるため、公式情報で最新の要件を確認する」のような一般論にとどめる。制度名を推測で作らない
+3. 年度・制度名は本日の日付時点のものだけを書く。記憶にある過去年度の制度名（前年版のキャンペーン名など）を書かない
+4. 費用・単価・工期・耐用年数・塗り替え周期など公的統計のない数値は「目安」と明記する。積立単価・入居者の行動傾向など、裏付けのない業界通説を数値や断定で書かない
+5. 同じ対象（例：8戸アパートの塗装費用）の数値を記事内の複数箇所に書く場合は、表と本文で完全に一致させる
+6. 「〜が増えている」「〜が一般的」などの傾向の断定は、ファクトシートか提供データに根拠がある場合だけ書く
+7. 公的情報・Web情報の出典は、ファクトシートの事実を使った段落の直後にだけ付け、「出典表記」の文字列をそのまま使う（言い換え・組織名の付け替え禁止）。自社資料の扱いは上記の出典ルールに従う
+`;
+}
+
 
 // 内部リンクマップを取得する関数（スプレッドシート由来）
 async function fetchInternalLinkMap(): Promise<Map<string, string>> {
@@ -965,7 +1009,23 @@ ${request.referenceMaterialContext}
     // 自社製品レコメンドの構築（屋根遮熱・外壁美観テーマのみ）
     const productRecommendationText = buildProductRecommendationText(request.keyword, request.outline);
 
-    // 執筆モデル: Claude Opus 4.8（事実確認は構成段階のGeminiグラウンディング＋最終校閲に委譲）
+    // ファクトシート（一次情報の確認）— 失敗しても執筆は続行し、安全側ルールで書かせる
+    let factSheet: FactSheet | null = null;
+    if (request.useFactSheet !== false) {
+      try {
+        console.log("\n🔄 [1.9/4] ファクトシート作成中（Gemini＋Google検索で一次情報を確認）...");
+        factSheet = await buildFactSheet(request.keyword, request.outline);
+      } catch (error) {
+        console.error("⚠️ [1.9/4] ファクトシート作成に失敗（安全側ルールで執筆を続行）:", error);
+        factSheet = null;
+      }
+    } else {
+      console.log("⏭️ [1.9/4] スキップ: ファクトシート無効");
+    }
+    const factHandlingText = buildFactHandlingRules(getTodayLabel());
+    const factSheetText = formatFactSheetForPrompt(factSheet);
+
+    // 執筆モデル: Claude（事実はファクトシートの範囲に限定。最終校閲で主張単位の検証を行う）
     if (!anthropic) {
       throw new Error(
         "Claude APIキー(ANTHROPIC_API_KEY / VITE_ANTHROPIC_API_KEY)が未設定です。執筆を実行できません。"
@@ -978,6 +1038,8 @@ ${request.referenceMaterialContext}
     // プロンプトの構築
     const prompt = `
 ${WRITING_INSTRUCTIONS}
+${factHandlingText}
+${factSheetText}
 
 ＜構成内容＞
 
@@ -1069,8 +1131,8 @@ ${
         }
       }
 
-      // 出典テキストをGoogle検索してURLリンクを後付け挿入
-      text = await searchAndInsertCitationLinks(text);
+      // 出典リンクを付与（ファクトシートのURL優先。無い場合は信頼ドメイン＋組織名一致の検索結果のみ）
+      text = await searchAndInsertCitationLinks(text, factSheet);
 
       const generationTime = (
         (Date.now() - generationStartTime) /
@@ -1194,18 +1256,22 @@ ${request.keyword}
 import { searchGoogle } from "./googleSearchService";
 
 /**
- * 記事本文中の出典テキストをGoogle検索し、検索結果1位のURLでリンクを挿入する。
+ * 記事本文中の出典テキストに、検証済みのURLだけをリンクとして挿入する。
  *
  * 処理フロー:
  * 1. 記事HTMLから出典タグを全件抽出
- * 2. 各出典テキストでGoogle Custom Search APIを呼び出し
- * 3. 検索結果1位のURLを取得
- * 4. 出典テキスト全体を <a href="URL"> で囲む
- * 5. 検索結果0件 or APIエラー時はテキストのまま維持（安全策）
+ * 2. ファクトシートの出典表記と一致すれば、そのURL（Geminiが実際に参照したページ）を使う
+ * 3. 一致しない場合は Google検索し、上位結果のうち
+ *    「一次情報ドメイン（go.jp / lg.jp 等）」かつ「出典ラベルの組織名とドメインが一致」かつ
+ *    「出典名と検索結果タイトルが十分に重なる」ものだけを採用する
+ * 4. 条件を満たすURLが無ければリンクせずテキストのまま残す（最終校閲の機械チェックで要確認として検出）
+ *
+ * 旧方式（括弧内の組織名を除いて検索し、1位を無条件にリンク）は、
+ * 「民法第611条（法務省）」がウィキブックスにリンクされる等の誤りを生んだため廃止。
  */
-async function searchAndInsertCitationLinks(text: string): Promise<string> {
+async function searchAndInsertCitationLinks(text: string, factSheet?: FactSheet | null): Promise<string> {
   // 出典タグを全件抽出
-  const citationRegex = /<p class="source-citation">※出典元：(.+?)<\/p>/g;
+  const citationRegex = /<p class="source-citation">(?:<small>)?※出典元：(.+?)(?:<\/small>)?<\/p>/g;
   const citations: Array<{ fullMatch: string; content: string }> = [];
 
   let regexMatch = citationRegex.exec(text);
@@ -1222,94 +1288,160 @@ async function searchAndInsertCitationLinks(text: string): Promise<string> {
     return text;
   }
 
-  console.log("\n🔍 出典URL検索開始: " + citations.length + "件の出典を検索します");
+  console.log("\n🔍 出典URL付与開始: " + citations.length + "件");
 
-  // 重複・自社資料を除外して検索対象を絞る
-  const searchTargets: Array<{ index: number; content: string }> = [];
-  const alreadySearched: Record<string, string> = {}; // content → URL のキャッシュ
+  const resolvedUrls: Record<string, string> = {}; // content → URL
+  const searchTargets: string[] = [];
 
   for (let i = 0; i < citations.length; i++) {
     const content = citations[i].content;
 
-    // 自社資料はスキップ
+    // 既にリンク済み・自社資料はスキップ
+    if (content.indexOf("<a ") !== -1) continue;
     if (content.indexOf("自社資料") !== -1) {
       console.log("  ⏭️ スキップ（自社資料）: " + content.substring(0, 40));
       continue;
     }
+    if (resolvedUrls[content] !== undefined) continue;
 
-    // 既に同じ出典を検索済みならスキップ
-    if (alreadySearched[content] !== undefined) {
+    const factUrl = matchFactSheetUrl(content, factSheet);
+    if (factUrl) {
+      resolvedUrls[content] = factUrl;
+      console.log("  📗 ファクトシート一致: " + content.substring(0, 40) + " → " + factUrl);
       continue;
     }
 
-    alreadySearched[content] = ""; // プレースホルダー
-    searchTargets.push({ index: i, content: content });
+    resolvedUrls[content] = "";
+    searchTargets.push(content);
   }
 
-  // Google Custom Search APIで各出典を検索（3並列で制限）
+  // ファクトシートに無い出典は検証付き検索（3並列）
   const CONCURRENT_LIMIT = 3;
   for (let batch = 0; batch < searchTargets.length; batch += CONCURRENT_LIMIT) {
     const batchItems = searchTargets.slice(batch, batch + CONCURRENT_LIMIT);
-
-    const promises = batchItems.map(function(target) {
-      return searchCitationUrl(target.content);
-    });
-
-    const results = await Promise.all(promises);
-
+    const results = await Promise.all(batchItems.map(function(content) {
+      return findVerifiedCitationUrl(content);
+    }));
     for (let j = 0; j < batchItems.length; j++) {
-      const url = results[j];
-      if (url) {
-        alreadySearched[batchItems[j].content] = url;
+      if (results[j]) {
+        resolvedUrls[batchItems[j]] = results[j];
       }
     }
   }
 
-  // 検索結果をもとに出典テキストにリンクを挿入
+  // リンク挿入
   let linkedCount = 0;
   let resultText = text;
 
   for (let i = 0; i < citations.length; i++) {
     const citation = citations[i];
-    const url = alreadySearched[citation.content];
+    const url = resolvedUrls[citation.content];
 
     if (url) {
       linkedCount++;
       const linkedTag = '<p class="source-citation">※出典元：<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + citation.content + '</a></p>';
       resultText = resultText.replace(citation.fullMatch, linkedTag);
+    } else {
+      console.warn("  ⚠️ 検証済みURLなし（リンクせず残す・要確認）: " + citation.content.substring(0, 60));
     }
   }
 
-  console.log("\n📊 出典リンク挿入結果: " + linkedCount + "/" + citations.length + "件リンク化");
+  console.log("\n📊 出典リンク付与結果: " + linkedCount + "/" + citations.length + "件リンク化");
   return resultText;
 }
 
+/** 出典テキストとファクトシートの出典表記を照合し、一致すればそのURLを返す */
+function matchFactSheetUrl(content: string, factSheet?: FactSheet | null): string {
+  if (!factSheet || !factSheet.items || factSheet.items.length === 0) return "";
+  const contentTitle = citationTitlePart(content);
+  if (!contentTitle) return ""; // 組織名だけの出典はどのページか特定できない
+  const contentOrgs = extractOrgNames(content);
+  let bestUrl = "";
+  let bestScore = 0;
+  for (const item of factSheet.items) {
+    if (content === factCitationLabel(item)) return item.url;
+    // 双方に組織名がある場合は一致していること
+    if (contentOrgs.length > 0 && item.sourceOrg) {
+      let orgOk = false;
+      for (const o of contentOrgs) {
+        if (item.sourceOrg.indexOf(o) !== -1 || o.indexOf(item.sourceOrg) !== -1) {
+          orgOk = true;
+          break;
+        }
+      }
+      if (!orgOk) continue;
+    }
+    // 題名は対称な類似度で比較（「建設業法」と「建設業法施行令」は別ページとして扱う）
+    const score = titleSimilarity(contentTitle, item.sourceTitle);
+    if (score > bestScore) {
+      bestScore = score;
+      bestUrl = item.url;
+    }
+  }
+  return bestScore >= 0.8 ? bestUrl : "";
+}
+
+/** 組織名から法人格の表記を除く（検索結果の題名・抜粋との照合用） */
+function stripEntityPrefix(name: string): string {
+  return name.replace(/^(一般|公益)?(社団|財団)法人|^独立行政法人|^株式会社|株式会社$/g, "").trim();
+}
+
 /**
- * 1件の出典テキストをGoogle検索し、検索結果1位のURLを返す。
- * 検索失敗・結果0件の場合は空文字を返す。
+ * 1件の出典テキストをGoogle検索し、検証条件を満たすURLを返す（満たさなければ空文字）
+ * 条件: 一次情報ドメイン ／ 既知の組織名ならドメイン一致 ／ 自治体など未登録の組織名なら題名か抜粋に含まれる ／ 題名が一致
  */
-async function searchCitationUrl(citationContent: string): Promise<string> {
+async function findVerifiedCitationUrl(citationContent: string): Promise<string> {
   try {
-    // 検索クエリを構築（年号や記号を除去してクリーンなクエリに）
-    const cleanQuery = citationContent
-      .replace(/[（(].+?[)）]/g, " ")  // 括弧内を除去
-      .replace(/【.+?】/g, " ")        // 墨付き括弧を除去
-      .replace(/[｜|]/g, " ")           // パイプを除去
-      .replace(/\s+/g, " ")            // 連続スペースを統一
-      .trim();
+    const titlePart = citationTitlePart(citationContent);
+    if (!titlePart) return "";
+    const orgNames = extractOrgNames(citationContent);
+    const unknownOrgs = unknownOrgNames(citationContent).map(stripEntityPrefix).filter(function(n) { return n.length > 0; });
+    // 組織名（自治体名を含む）も検索クエリに入れる（別の自治体の同名制度に当たらないように）
+    const query = (titlePart + " " + orgNames.join(" ")).trim();
 
-    console.log("  🔎 検索: " + cleanQuery.substring(0, 50) + (cleanQuery.length > 50 ? "..." : ""));
-
-    // searchGoogle は既存のサービスを再利用（APIキーはサーバー側で管理）
-    const results = await searchGoogle(cleanQuery, "", "", 1);
-
-    if (results && results.length > 0) {
-      const topResult = results[0];
-      console.log("    ✅ → " + topResult.link);
-      return topResult.link;
+    console.log("  🔎 検索: " + query.substring(0, 60));
+    const results = await searchGoogle(query, "", "", 8);
+    if (!results || results.length === 0) {
+      console.log("    ⚠️ 検索結果なし");
+      return "";
     }
 
-    console.log("    ⚠️ 検索結果なし");
+    for (const r of results) {
+      const host = hostOf(r.link);
+      if (isBlockedDomain(host)) continue;
+      if (!isTrustedSourceDomain(host)) continue;
+      if (!orgMatchesDomain(citationContent, host)) continue;
+
+      // 自治体・団体など対応表に無い組織名は、検索結果の題名か抜粋に含まれていること
+      if (unknownOrgs.length > 0) {
+        const hay = (r.title || "") + " " + (r.snippet || "");
+        let found = false;
+        for (const o of unknownOrgs) {
+          if (hay.indexOf(o) !== -1) {
+            found = true;
+            break;
+          }
+        }
+        if (!found) continue;
+      }
+
+      const resultTitle = stripSiteSuffix(r.title);
+      let titleOk = false;
+      if (isLawCitation(citationContent) && host.endsWith("e-gov.go.jp")) {
+        // e-Gov は「民法」のように法令名だけが題名になるため、出典名がその法令名を含めば一致とする
+        const lawName = resultTitle.replace(/\s/g, "");
+        titleOk = lawName.length >= 2 && titlePart.replace(/\s/g, "").indexOf(lawName) !== -1;
+      } else if (bigramCount(resultTitle) >= 3) {
+        // 短すぎる題名（例:「省エネ」）は何にでも一致してしまうため除外
+        titleOk = titleOverlap(titlePart, resultTitle) >= 0.5 && titleSimilarity(titlePart, resultTitle) >= 0.3;
+      }
+      if (!titleOk) continue;
+
+      console.log("    ✅ → " + r.link);
+      return r.link;
+    }
+
+    console.log("    ⚠️ 条件（一次情報ドメイン・組織名一致・題名一致）を満たす結果なし");
     return "";
   } catch (err) {
     console.error("    ❌ 検索エラー:", err);

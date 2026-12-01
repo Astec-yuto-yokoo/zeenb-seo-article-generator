@@ -47,7 +47,9 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
     if (apiKey) {
       // エージェント別の余裕を持ったタイムアウト設定
       const timeout = this.getTimeoutForAgent();
-      const maxRetries = 5; // リトライ回数も増加
+      // 主張単位ファクト検証はバッチ単位で自前の再試行を持つため、SDKの再試行は1回に抑える
+      // （10分×6回の再試行がオーケストレーターの制限時間を超えないように）
+      const maxRetries = this.type === "claim-verification" ? 1 : 5;
 
       this.openai = new OpenAI({
         apiKey,
@@ -82,6 +84,10 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
         return 1200000; // 20分（事例検証）
       case "technical":
         return 1200000; // 20分（技術文書検索）
+
+      // 🔴 主張単位のファクト検証（抽出＋Web検索を複数バッチ）
+      case "claim-verification":
+        return 600000; // 10分/リクエスト（全体はオーケストレーター側で25分）
 
       // 🟡 中リスク（Web検索 + 一般的な検索）
       case "proper-nouns":
@@ -206,15 +212,17 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
 
   // OpenAI APIが使えない場合のモック結果
   protected getMockResult(): AgentResult {
+    // APIキー未設定時は検証できていないため、合格点ではなく error として返す
     return {
       agentName: this.name,
       agentType: this.type,
-      executionTime: 100,
-      score: 85,
+      executionTime: 0,
+      score: 0,
       issues: [],
       suggestions: [],
-      confidence: 70,
-      status: "success",
+      confidence: 0,
+      status: "error",
+      error: "OpenAI APIキー未設定のため未検証",
     };
   }
 
@@ -251,7 +259,8 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
   protected async callGPT5(
     prompt: string,
     useWebSearch: boolean = false,
-    context?: AgentContext
+    context?: AgentContext,
+    reasoningEffort?: "minimal" | "low" | "medium" | "high"
   ): Promise<any> {
     if (!this.openai) {
       throw new Error("OpenAI APIが初期化されていません");
@@ -320,7 +329,8 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
           model: this.model,
           input: finalPrompt,
           reasoning: {
-            effort: useWebSearch ? "medium" : "minimal", // web_searchはmedium以上が必要
+            // web_searchはmedium以上が必要。呼び出し側で明示指定があればそれを優先
+            effort: reasoningEffort || (useWebSearch ? "medium" : "minimal"),
           },
         };
 
@@ -514,30 +524,9 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
       }
     } catch (error) {
       console.error(`❌ ${this.name} GPT-5 Responses APIエラー:`, error);
-      // エラーでもデフォルト結果を返す（デモ用）
-      return JSON.stringify({
-        score: 75 + Math.random() * 15,
-        confidence: 80 + Math.random() * 15,
-        issues: [
-          {
-            type: "factual-error",
-            severity: "major",
-            location: "テスト検出箇所",
-            description: `${this.name}による問題検出（デモ）`,
-            original: "問題のある表現",
-            suggestion: "修正案",
-            confidence: 85,
-          },
-        ],
-        suggestions: [
-          {
-            type: "improvement",
-            description: `${this.name}からの改善提案（デモ）`,
-            implementation: "具体的な実装方法",
-            priority: "medium",
-          },
-        ],
-      });
+      // デモ用の仮スコアは返さない（エラーを合格点に見せかけないため）。
+      // execute() 側で status: "error" として扱われ、統合時に「未検証」になる。
+      throw error;
     }
   }
 
@@ -592,12 +581,7 @@ export abstract class BaseProofreadingAgent implements BaseAgent {
       console.warn("レスポンスの最初の200文字:", response.substring(0, 200));
     }
 
-    // テキスト解析フォールバック
-    return {
-      issues: [],
-      suggestions: [],
-      score: 80,
-      confidence: 60,
-    };
+    // JSONを取り出せない場合は仮スコアを返さずエラーにする（未検証を合格扱いにしないため）
+    throw new Error(`${this.name}: 応答のJSON解析に失敗しました`);
   }
 }

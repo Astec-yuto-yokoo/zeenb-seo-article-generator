@@ -154,13 +154,8 @@ ${content}
         };
       }
       
-      return {
-        score: 85,
-        issues: [],
-        suggestions: [],
-        confidence: 75,
-        verified_urls: []
-      };
+      // 部分結果も無い場合は仮スコアを返さずエラーにする
+      throw error;
     }
   }
   
@@ -247,13 +242,7 @@ ${content}
       console.warn('JSON解析失敗、テキスト解析にフォールバック:', e);
     }
     
-    // テキスト解析フォールバック
-    return {
-      issues: [],
-      suggestions: [],
-      score: 80,
-      confidence: 60,
-      verified_urls: []
-    };
+    // JSONを取り出せない場合は仮スコアを返さずエラーにする
+    throw new Error(`${this.name}: 応答のJSON解析に失敗しました`);
   }
 }

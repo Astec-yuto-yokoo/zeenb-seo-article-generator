@@ -11,6 +11,8 @@ import { SourceRequirementAgent } from "./SourceRequirementAgent";
 import { SourceEnhancementAgent } from "./SourceEnhancementAgent";
 import { InternalLibraryFactCheckAgent } from "./InternalLibraryFactCheckAgent";
 import { IntegrationAgent } from "./IntegrationAgent";
+import { ClaimVerificationAgent } from "./ClaimVerificationAgent";
+import { DeterministicLintAgent } from "./DeterministicLintAgent";
 import { MixtureOfAgentsVerifier } from "./MixtureOfAgentsVerifier";
 import type { CitationVerificationResult } from "./MixtureOfAgentsVerifier";
 import { SelfEvaluationLoop } from "./SelfEvaluationLoop";
@@ -44,6 +46,10 @@ export class MultiAgentOrchestrator {
       new DatesTimelineAgent(),
       new FactsCasesAgent(),
       new TechnicalAgent(),
+      // 主張を抽出→1件ずつWeb検索で検証（重要度Aの誤りは点数に関係なく不合格）
+      new ClaimVerificationAgent(),
+      // コードによる機械チェック（出典ラベル×リンク先・古い年度・本文と表の金額・No.1注記）
+      new DeterministicLintAgent(),
     ];
 
     if (!config.disableCompanyAgent) {
@@ -779,6 +785,10 @@ export class MultiAgentOrchestrator {
         return 900000;
       case "dates-timeline":
         return 720000;
+      case "claim-verification":
+        return 1500000; // 抽出＋検索付き判定（並列）＋失敗バッチの再試行。1リクエストの上限（BaseAgent: 10分）より長くする
+      case "deterministic-lint":
+        return 60000;
       case "citation-verification":
       case "citations":
       case "company":

@@ -139,12 +139,8 @@ export class InternalLibraryFactCheckAgent extends BaseProofreadingAgent {
     confidence: number;
   } {
     if (!text || text.trim().length === 0) {
-      return {
-        score: 80,
-        issues: [],
-        suggestions: [],
-        confidence: 50,
-      };
+      // 照合結果が空＝未検証。仮スコアは返さずエラーにする（呼び出し側の catch で status: "error"）
+      throw new Error("社内ライブラリ照合の結果が空でした");
     }
 
     const findings = this.extractFindings(text);

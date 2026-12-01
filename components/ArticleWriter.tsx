@@ -1035,7 +1035,11 @@ ${article.plainText}`;
 
 📊 総合スコア: ${result.overallScore}/100点
 判定: ${result.passed ? "✅ 合格" : "❌ 要修正"}
-
+${
+  result.blockingReasons && result.blockingReasons.length > 0
+    ? "不合格理由: " + result.blockingReasons.join(" / ") + "\n"
+    : ""
+}
 【スコア内訳】
 • ファクトチェック: ${result.regulationScore.factChecking}/45点
 • 信頼性・引用: ${result.regulationScore.reliability}/25点
@@ -1657,12 +1661,23 @@ ${
       if (criticalIssues.length === 0) {
         console.log("⚠️ 修正対象の問題が見つかりませんでした");
 
+        // 自動で直せる問題は無いが合格ではない（例: ファクト検証が未完了・要確認の項目のみ）。
+        // 黙って止まらないよう理由を表示して人の確認に回す
+        const reasons =
+          proofResult.blockingReasons && proofResult.blockingReasons.length > 0
+            ? proofResult.blockingReasons.join(" / ")
+            : "";
         setAutoFlowProgress({
           isRunning: false,
           currentStep: "completed",
           percentage: 100,
-          message: "修正対象なし",
+          message: reasons ? "自動修正の対象なし（要確認: " + reasons + "）" : "修正対象なし",
         });
+        alert(
+          "⚠️ 自動修正できる問題はありませんでしたが、校閲は合格していません。\n\n" +
+            (reasons ? "理由: " + reasons + "\n\n" : "") +
+            "校閲結果パネルの「未検証」「要確認」の項目を確認してから次の工程へ進めてください。"
+        );
         return;
       }
 

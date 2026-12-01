@@ -1,10 +1,13 @@
 // 固有名詞校閲エージェント
 import { BaseProofreadingAgent } from './BaseAgent';
-import type { Issue, Suggestion } from './types';
+import type { Issue, Suggestion, PartialResults } from './types';
 import { COMPANY_MASTER } from '../companyMasterData';
 // latestAIModelsは汎用化のため削除
 
 export class ProperNounsAgent extends BaseProofreadingAgent {
+  // 登録企業の表記チェック（LLMを使わない内部チェック）の結果。GPT呼び出しが失敗しても失わないよう保持する
+  private lastInternalIssues: Issue[] = [];
+
   constructor() {
     super(
       '固有名詞校閲エージェント',
@@ -77,6 +80,7 @@ export class ProperNounsAgent extends BaseProofreadingAgent {
   }> {
     // まず内部データで登録企業をチェック
     const registeredCompanyIssues = this.checkRegisteredCompanies(content);
+    this.lastInternalIssues = registeredCompanyIssues;
 
     // 登録企業の正確な情報を準備
     const registeredCompanies = Object.entries(COMPANY_MASTER).map(([key, info]) =>
@@ -151,13 +155,21 @@ ${registeredCompanies}
       };
     } catch (error) {
       console.error('固有名詞チェックエラー:', error);
-      // エラー時でも内部チェックの結果は返す
-      return {
-        score: registeredCompanyIssues.length > 0 ? 60 : 75,
-        issues: registeredCompanyIssues,
-        suggestions: [],
-        confidence: 50
-      };
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。
+      // execute() が getPartialResults() を見て、内部チェックの指摘があれば部分成功、無ければ error にする
+      throw error;
     }
+  }
+
+  // GPT呼び出し失敗時も、内部チェック（登録企業の表記）の指摘は部分結果として返す
+  public getPartialResults(): PartialResults | null {
+    if (this.lastInternalIssues.length === 0) return null;
+    return {
+      completedItems: 1,
+      totalItems: 2,
+      issues: this.lastInternalIssues,
+      suggestions: [],
+      verified_urls: [],
+    };
   }
 }

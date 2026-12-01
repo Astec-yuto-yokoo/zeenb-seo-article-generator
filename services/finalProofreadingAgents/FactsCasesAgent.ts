@@ -64,12 +64,8 @@ ${content}
       return this.parseResponse(response);
     } catch (error) {
       console.error('事例検証エラー:', error);
-      return {
-        score: 80,
-        issues: [],
-        suggestions: [],
-        confidence: 65
-      };
+      // 仮スコアは返さない（エラーを合格点に見せかけないため）。execute() が status: "error" にする
+      throw error;
     }
   }
 }
