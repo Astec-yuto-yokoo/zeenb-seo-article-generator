@@ -207,6 +207,30 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
   2. **自社サービス訴求**（必須・H3を2〜3個）
   3. **まとめ**（必須・H3は0個）— 形式: `まとめ：[キーワード]を含む総括的なサブタイトル`
 
+## 執筆メモの受け渡し（絶対厳守）
+
+構成案Ver.2の執筆メモ（`OutlineSectionV2.writingNote` / `SubheadingWithNote.writingNote`）は、`components/ArticleWriter.tsx` の `convertOutlineToMarkdown()` が構成案Markdownに `執筆メモ: …` の行として入れる。このMarkdownが執筆プロンプト（`generateArticleV3`）・ファクトシートの論点抽出（`buildFactSheet`）・執筆チェック（`checkArticleV3`）の共通の入力になる。
+
+- 以前は旧形式の項目名（`section.notes` / `sub.note`）だけを読んでいたため、Ver.3執筆では執筆メモが1行も渡っていなかった（画面には表示されるので気づきにくい）
+- **`writingNote` を読む処理を外さない**。構成案の項目名を変える場合は `convertOutlineToMarkdown()` も同時に直すこと
+- 3プロジェクト共通反映対象（apaman / zeenb / factory）
+
+## 参考資料（自社資料）の読み取りと執筆への反映（絶対厳守）
+
+参考資料タブで登録した自社資料（パンフレット等）を記事へ反映する仕組み。過去に「H2で製品パンフを選んだのに、製品名だけ出て中身が一般論」という記事が生成された。原因は ①PDFの文字がアウトライン化されていてテキストを抽出できていなかった（0文字のまま ready 表示）、②H2別選択が資料名しか執筆プロンプトに渡していなかった、の2点。
+
+- **PDFのテキスト化**（`server/api/reference-materials.js` の `extractText()`）: テキストレイヤーが1ページ600文字（`PDF_TEXT_SUFFICIENT_CHARS_PER_PAGE`）未満なら、PDFをそのまま Gemini（Files API でアップロード → `gemini-flash-latest`）に読ませ、文字数の多い方を採用する。**pdftoppm（poppler）など外部コマンドに依存する方式に戻さない**（未導入のPCで必ず失敗する）。閾値を下げない（仕様表だけ文字が生きていて本文はアウトライン化、というPDFを取りこぼす）。Gemini 呼び出しはすべてタイムアウト付き（`fetchWithTimeout`）。アップロードしたファイルは読み取り後に削除する
+- **読み取りプロンプトの制約**: グラフは「タイトル・軸・凡例・試験条件と、数字として印字されている値」だけを書かせ、**線や棒の位置から値・時期・傾向を目測で読み取らせない**（原本と照合したところ、他社品の推移など目測値は誤っていた。本文・表・印字された数値は正確）。`generationConfig.mediaResolution: "MEDIA_RESOLUTION_HIGH"` を指定する（見開きの小さな注記の誤読を防ぐ。外すと「推測値」を「計算値」と読む等の誤りが出た）。この2点を緩めない
+- **読み取り不足の検知**: 実質文字数（ページ区切り・空白を除く）が200未満（`LOW_TEXT_THRESHOLD`、サーバーとフロントで同値）の資料は `lowText: true`。`isLowTextMaterial()`（`services/referenceMaterialService.ts`）で判定し、参考資料タブ・全体セレクタ・H2別セレクタの3か所で警告を出す。**抽出できていない資料を無警告で選べる状態に戻さない**
+- **再抽出**: `POST /api/reference-materials/:id/reextract`（`handleReextract` / `reextractMaterial`）。保存済みファイルから読み直して上書きする。読み取りに失敗して文字数が減る場合だけ、上書きせず現在の内容を残す。参考資料タブの「再抽出」ボタンから実行
+- **本文データの無い資料**: `metadata.json` は git 管理だが、`files/` と `extracted/` は `.gitignore` 対象。別のPCで登録した資料は一覧に出るのに本文が無く、選んでも反映されない。一覧API（`handleList`）が `contentMissing: true` を付け、`getMaterialProblem()` が「このPCに本文データがありません」と警告する。使う場合はそのPCでアップロードし直す
+- **H2別選択は資料の中身を渡す**: `ArticleWriter.tsx` が執筆開始時に `buildSectionMaterialDetails()` で各H2の資料本文を取得し（合計5,000文字以下はそのまま、超える場合は Gemini flash でそのH2に使える情報を抜き出す。失敗時は本文を短縮して渡す）、`WritingRequest.sectionReferenceMaterialDetails` で `writingAgentV3.ts` の `buildSectionRefMaterialText()` へ渡す。**資料名だけを渡す旧方式に戻さない**（執筆AIがファイル名から製品名を拾い、性能を推測で書く）
+- **選んだ資料は漏れなく使わせる**: H2ごとの資料情報の末尾に「上のN件の資料すべてに本文で触れること」を付ける（付けないと6件中2件が本文に出なかった）。同時に「文字数目標と1段落140字以内は変わらない。資料が多いH2では1資料あたり1〜2文に絞る」と指示する（付けないと段落が200字を超え、H2が目標の2倍に膨らんだ）。1つのH2に資料を多く選ぶほどそのH2は長くなる
+- **推測で書かせない**: 読み取れなかった資料・本文を取得できなかった資料は「性能・数値・特徴を推測で書かない」と明示して渡す。`buildFactHandlingRules()` の8番（自社製品の性能・数値は資料に記載がある場合だけ）と `SECTION_REF_MATERIAL_RULES`（数値は条件・注記とセット、最上級表現は根拠注記を併記できる場合だけ。zeenb は自社資料の引用箇所に `※出典元：自社資料「資料タイトル」` を付ける運用のため、5番だけ他プロジェクトと文言が異なる）を削除・緩和しない
+- **記事全体の選択**（構成案タブ上部のセレクタ）: キーワード分析時に `analyzeForArticle()` で分析する。構成案の作成後に選んだ場合は分析結果が無いため、`ArticleWriter.tsx` が執筆開始時に分析する（`referenceMaterialIds`）
+- バックエンドのコードを変えた場合はサーバー（`node server/scraping-server.js`）の再起動が必要（自動再読み込みなし）
+- 3プロジェクト共通反映対象（apaman / zeenb / factory）
+
 ## 記事文字数制御
 
 - **目標**: 6,000〜8,000文字（デフォルト7,000文字、上限8,000文字でキャップ）
@@ -253,6 +277,7 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
   → 構成生成V2（outlineGeneratorV2 → outlineCheckerV2）
   → [任意] 構成案H2修正（reviseOutlineSection）
   → [自動] BOX画像取得（boxImageService → /api/box-images）
+  → [任意] 参考資料の読み込み（H2で選んだ自社資料の本文を取得し、そのH2で使える情報を抜き出す）
   → ファクトシート（factSheetService: 補助金・法令・公的統計等の論点をGemini＋Google検索で確認し、出典URL付きの事実リストを作成）
   → 執筆（writingAgentV3: Claude Opus 4.8 ストリーミング、目標6000〜8000文字、BOX画像自動挿入。制度名・年度・法令・公的数値はファクトシートの範囲だけで書く）
   → 出典リンク付与（ファクトシートのURL優先／無ければ信頼ドメイン＋組織名一致の検索結果のみ）

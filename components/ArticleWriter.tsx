@@ -8,6 +8,8 @@ import {
   type WritingRegulationV2,
 } from "../services/articleWriterServiceV2";
 import { generateArticleV3, fixWordPressTableBlocks } from "../services/writingAgentV3";
+import { buildSectionMaterialDetails, analyzeForArticle } from "../services/referenceMaterialService";
+import type { SectionMaterialDetail, SectionMaterialRequest } from "../services/referenceMaterialService";
 import { fetchBoxImages } from "../services/boxImageService";
 import { checkArticleV3 } from "../services/writingCheckerV3";
 import { proofreadArticle } from "../services/proofreadingAgent";
@@ -151,6 +153,8 @@ interface ArticleWriterProps {
   }) => void; // 画像生成エージェントをiframeで開く
   referenceMaterialContext?: string; // 参考資料テキスト（任意）
   sectionReferenceMaterials?: Record<number, string[]>;
+  sectionReferenceMaterialIds?: Record<number, string[]>; // H2セクション別の参考資料ID（執筆開始時に中身を取得する）
+  referenceMaterialIds?: string[]; // 記事全体で選択中の参考資料ID（分析結果が無いときに執筆開始時に分析する）
 }
 
 const ArticleWriter: React.FC<ArticleWriterProps> = ({
@@ -169,6 +173,8 @@ const ArticleWriter: React.FC<ArticleWriterProps> = ({
   onOpenImageAgent,
   referenceMaterialContext,
   sectionReferenceMaterials,
+  sectionReferenceMaterialIds,
+  referenceMaterialIds,
 }) => {
   // デバッグ：受け取ったデータを確認
   console.log("ArticleWriter received:", {
@@ -426,15 +432,66 @@ const ArticleWriter: React.FC<ArticleWriterProps> = ({
           console.log(`🖼️ BOX画像 ${boxImages.length}件を取得`);
         }
 
+        // H2で選んだ参考資料の中身を取得する（資料名だけ渡しても内容は反映されない）
+        // 失敗しても執筆は止めない（資料名のみ渡し、推測で書かないよう指示する）
+        let sectionMaterialDetails: SectionMaterialDetail[] | undefined = undefined;
+        if (sectionReferenceMaterialIds) {
+          setGenerationProgress("H2で選んだ参考資料を読み込み中...");
+          try {
+            const outlineAny = actualOutline as any;
+            const sectionList: any[] = outlineAny.outline || outlineAny.sections || [];
+            const sectionRequests: SectionMaterialRequest[] = [];
+            const sectionKeys = Object.keys(sectionReferenceMaterialIds);
+            for (let k = 0; k < sectionKeys.length; k++) {
+              const sectionIndex = parseInt(sectionKeys[k], 10);
+              const materialIds = sectionReferenceMaterialIds[sectionIndex];
+              const sec = sectionList[sectionIndex];
+              if (!sec || !materialIds || materialIds.length === 0) continue;
+              const subheadingTexts: string[] = [];
+              if (Array.isArray(sec.subheadings)) {
+                for (let h = 0; h < sec.subheadings.length; h++) {
+                  const sub = sec.subheadings[h];
+                  const subText = typeof sub === "string" ? sub : (sub && sub.text ? sub.text : "");
+                  if (subText) subheadingTexts.push(subText);
+                }
+              }
+              sectionRequests.push({
+                sectionIndex: sectionIndex,
+                heading: sec.heading || "",
+                subheadings: subheadingTexts,
+                materialIds: materialIds,
+              });
+            }
+            if (sectionRequests.length > 0) {
+              sectionMaterialDetails = await buildSectionMaterialDetails(keyword, sectionRequests);
+            }
+          } catch (sectionMaterialError) {
+            console.warn("⚠️ H2別の参考資料の読み込みに失敗（資料名のみで続行）:", sectionMaterialError);
+          }
+        }
+
+        // 記事全体で選んだ参考資料：構成案の作成後に選んだ場合は分析結果が無いので、ここで分析する
+        let effectiveReferenceContext = referenceMaterialContext;
+        if (!effectiveReferenceContext && referenceMaterialIds && referenceMaterialIds.length > 0) {
+          setGenerationProgress("参考資料を分析中...");
+          try {
+            const analyzedContext = await analyzeForArticle(referenceMaterialIds, keyword);
+            effectiveReferenceContext = analyzedContext || undefined;
+          } catch (refAnalysisError) {
+            console.warn("⚠️ 参考資料の分析に失敗（参考資料なしで続行）:", refAnalysisError);
+          }
+        }
         setGenerationProgress("Ver.3モード（Claude で執筆中）...");
+
         const v3Result = await generateArticleV3({
           outline: outlineMarkdown,
           keyword: keyword,
           targetAudience: actualOutline.targetAudience,
           tone: "professional",
           useGrounding: true, // Grounding機能有効（最新情報を検索しながら執筆）
-          referenceMaterialContext: referenceMaterialContext,
+          referenceMaterialContext: effectiveReferenceContext,
           sectionReferenceMaterials: sectionReferenceMaterials,
+          sectionReferenceMaterialDetails: sectionMaterialDetails,
           targetCharCount: targetChars,
           imageAssets: boxImages.length > 0 ? boxImages : undefined,
         });
@@ -3073,8 +3130,11 @@ function convertOutlineToMarkdown(outline: any, keyword: string): string {
       markdown += `## ${section.heading}\n`;
       markdown += `文字数目標: ${section.characterCount || 1000}文字\n`;
 
-      if (section.notes) {
-        markdown += `執筆メモ: ${section.notes}\n`;
+      // 構成案Ver.2の執筆メモは writingNote に入っている（notes は旧形式）。
+      // ここで拾わないと、執筆プロンプト・ファクトシート・執筆チェックのどれにも執筆メモが届かない
+      const sectionNote = section.writingNote || section.notes;
+      if (sectionNote) {
+        markdown += `執筆メモ: ${sectionNote}\n`;
       }
 
       if (section.subheadings && Array.isArray(section.subheadings)) {
@@ -3083,8 +3143,9 @@ function convertOutlineToMarkdown(outline: any, keyword: string): string {
             markdown += `### ${sub}\n`;
           } else if (sub.text) {
             markdown += `### ${sub.text}\n`;
-            if (sub.note) {
-              markdown += `執筆メモ: ${sub.note}\n`;
+            const subNote = sub.writingNote || sub.note;
+            if (subNote) {
+              markdown += `執筆メモ: ${subNote}\n`;
             }
           }
         });

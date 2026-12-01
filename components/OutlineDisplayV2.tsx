@@ -4,6 +4,7 @@ import { countCharacters } from '../utils/characterCounter';
 import { buildOutlineLabels } from '../utils/headingNumberer';
 import { reviseOutlineSection, reviseFullOutline } from '../services/outlineGeneratorV2';
 import type { ReferenceMaterial } from '../services/referenceMaterialService';
+import { getMaterialProblem } from '../services/referenceMaterialService';
 import {
   TitleIcon,
   TargetIcon,
@@ -398,6 +399,9 @@ ${outline.competitorComparison.differentiators.map((diff, i) => `  ${i + 1}) ${d
                             />
                             <span className="text-sm">{getFileIcon(material.fileType)}</span>
                             <span className="text-sm text-gray-700">{material.title || material.originalFileName}</span>
+                            {getMaterialProblem(material) && (
+                              <span className="text-xs text-red-600 font-semibold">{getMaterialProblem(material)}</span>
+                            )}
                           </label>
                         );
                       })}

@@ -20,6 +20,7 @@ import { buildProductRecommendationText } from "./productRecommendationConfig";
 import { numberArticleHeadings } from "../utils/headingNumberer";
 import { buildFactSheet, formatFactSheetForPrompt, factCitationLabel, getTodayLabel } from "./factSheetService";
 import type { FactSheet } from "./factSheetService";
+import type { SectionMaterialDetail } from "./referenceMaterialService";
 import { getBrandStrengthForArticle } from "./companyMasterData";
 import {
   hostOf,
@@ -649,6 +650,7 @@ interface WritingRequest {
   targetCharCount?: number; // 目標文字数（指定なしの場合デフォルト7000、目安6,000〜8,000・上限8,000）
   imageAssets?: ImageAsset[]; // BOX画像アセット（任意）
   sectionReferenceMaterials?: Record<number, string[]>;
+  sectionReferenceMaterialDetails?: SectionMaterialDetail[]; // H2セクション別の参考資料の中身（執筆開始時に取得）
   useFactSheet?: boolean; // ファクトシート（執筆前の一次情報確認）を作るか。既定 true
 }
 
@@ -668,6 +670,7 @@ function buildFactHandlingRules(todayLabel: string): string {
 5. 同じ対象（例：8戸アパートの塗装費用）の数値を記事内の複数箇所に書く場合は、表と本文で完全に一致させる
 6. 「〜が増えている」「〜が一般的」などの傾向の断定は、ファクトシートか提供データに根拠がある場合だけ書く
 7. 公的情報・Web情報の出典は、ファクトシートの事実を使った段落の直後にだけ付け、「出典表記」の文字列をそのまま使う（言い換え・組織名の付け替え禁止）。自社資料の扱いは上記の出典ルールに従う
+8. 自社の製品・サービスの性能・数値・試験結果・特徴は、プロンプト内の自社資料（【H2セクション別 参考資料】【自社独自情報】など）に記載がある場合だけ、資料の条件・注記を保って書く。記載のない自社製品の性能・数値・特徴を、製品名や一般知識から推測して書かない
 `;
 }
 
@@ -1054,7 +1057,7 @@ ${curriculumDataText}
 ${internalLinkText}
 ${primaryDataText}
 ${referenceMaterialText}
-${buildSectionRefMaterialText(request.sectionReferenceMaterials)}
+${buildSectionRefMaterialText(request.sectionReferenceMaterials, request.sectionReferenceMaterialDetails)}
 ${imageContextText}
 ${productRecommendationText}
 【目標文字数（厳守）】
@@ -1449,7 +1452,81 @@ async function findVerifiedCitationUrl(citationContent: string): Promise<string>
   }
 }
 
-function buildSectionRefMaterialText(sectionMaterials?: Record<number, string[]>): string {
+// H2で選んだ自社資料の使い方（中身を渡す場合・資料名だけの場合の両方に付ける）
+const SECTION_REF_MATERIAL_RULES =
+  "【自社資料の使い方（厳守）】\n" +
+  "1. 「資料から抜き出した情報」にある製品名・数値・試験結果・機能を、該当するH3・段落で具体的に使う。資料を指定したH2では、読み取れた資料ごとに最低1つ、その資料固有の情報（数値・試験結果・機能の根拠など）を本文に入れる。ただし文字数目標と1段落140字以内の制約は変わらない。資料が多いH2では、1資料あたり1〜2文（製品名＋最も重要な数値や特徴）に絞り、抜き出した情報を全部書こうとしない\n" +
+  "2. 数値は資料の条件・注記とセットで書く（例：「メーカーの試験では〜」「期待耐用年数は〜年」）。保証された値のように断定しない\n" +
+  "3. 抜き出した情報にない自社製品の性能・数値・特徴は書かない。製品名だけを挙げて、説明を一般論や推測で埋めない。技術の説明は資料の表現に沿って書き、資料にない構造・層数・仕組みを作らない\n" +
+  "4. 「No.1」「業界初」などの最上級表現は、資料に調査機関・対象・調査年の注記があり、それを併記できる場合だけ書く\n" +
+  "5. 自社資料から引用した箇所の直後に <p class=\"source-citation\">※出典元：自社資料「資料タイトル」</p> を記載する\n";
+
+function buildSectionRefMaterialText(
+  sectionMaterials?: Record<number, string[]>,
+  sectionDetails?: SectionMaterialDetail[]
+): string {
+  // 資料の中身を取得できている場合：H2ごとに中身を渡す
+  if (sectionDetails && sectionDetails.length > 0) {
+    const blocks: string[] = [];
+    const coveredSections: Record<number, boolean> = {};
+    for (let i = 0; i < sectionDetails.length; i++) {
+      const d = sectionDetails[i];
+      if (!d) continue;
+      coveredSections[d.sectionIndex] = true;
+      const lines: string[] = [];
+      lines.push("■ H2-" + (d.sectionIndex + 1) + "「" + d.heading + "」");
+      if (d.materialTitles.length > 0 && d.content) {
+        lines.push("使う資料: " + d.materialTitles.map(function(name) { return "「" + name + "」"; }).join("、"));
+        lines.push("資料から抜き出した情報:");
+        lines.push(d.content);
+        lines.push(
+          "▲ このH2では、上の" + d.materialTitles.length + "件の資料すべてに本文で触れること" +
+          "（資料ごとに、製品名とその資料固有の情報を最低1つ。触れない資料を残さない）"
+        );
+      }
+      // 選択されているのに本文を取得できなかった資料（本文データが無い・削除済み）も、読み取れていない資料として扱う
+      const unreadable = d.unreadableTitles.slice();
+      const selectedNames = sectionMaterials && sectionMaterials[d.sectionIndex] ? sectionMaterials[d.sectionIndex] : [];
+      for (let n = 0; n < selectedNames.length; n++) {
+        const selectedName = selectedNames[n];
+        if (d.materialTitles.indexOf(selectedName) === -1 && unreadable.indexOf(selectedName) === -1) {
+          unreadable.push(selectedName);
+        }
+      }
+      if (unreadable.length > 0) {
+        lines.push(
+          "※ " + unreadable.map(function(name) { return "「" + name + "」"; }).join("、") +
+          " は内容を読み取れていません。この資料の製品について、性能・数値・特徴を推測で書かないこと。"
+        );
+      }
+      if (lines.length > 1) {
+        blocks.push(lines.join("\n"));
+      }
+    }
+    // 資料は選択されているが、1件も本文を取得できなかったH2
+    if (sectionMaterials) {
+      const nameKeys = Object.keys(sectionMaterials);
+      for (let k = 0; k < nameKeys.length; k++) {
+        const idx = parseInt(nameKeys[k], 10);
+        const names = sectionMaterials[idx];
+        if (coveredSections[idx] || !names || names.length === 0) continue;
+        blocks.push(
+          "■ H2-" + (idx + 1) + "\n" +
+          "※ " + names.map(function(name) { return "「" + name + "」"; }).join("、") +
+          " は内容を読み取れていません。この資料の製品について、性能・数値・特徴を推測で書かないこと。"
+        );
+      }
+    }
+    if (blocks.length > 0) {
+      return "\n【H2セクション別 参考資料（重要）】\n" +
+        "以下のH2では、指定された自社資料の情報を自然な形で本文に盛り込んでください。競合記事にはない独自情報として扱います。\n\n" +
+        blocks.join("\n\n") + "\n\n" +
+        SECTION_REF_MATERIAL_RULES +
+        "※ 指定のないH2セクションでは、参考資料の強制的な反映は不要です（文脈に合えば自然に活用してもよい）。\n";
+    }
+  }
+
+  // 資料名しか分からない場合（中身の取得に失敗したとき）
   if (!sectionMaterials) return "";
 
   const entries: string[] = [];
@@ -1461,16 +1538,16 @@ function buildSectionRefMaterialText(sectionMaterials?: Record<number, string[]>
     const materialNames = sectionMaterials[sectionIndex];
     if (!materialNames || materialNames.length === 0) continue;
     const nameList = materialNames.map(function(name) { return "「" + name + "」"; }).join("、");
-    entries.push("- H2-" + (sectionIndex + 1) + ": " + nameList + " の情報を重点的に活用");
+    entries.push("- H2-" + (sectionIndex + 1) + ": " + nameList);
   }
 
   if (entries.length === 0) return "";
 
-  return "\n【H2セクション別 参考資料活用指示（重要）】\n" +
-    "以下のH2セクションでは、指定された参考資料の情報を自然な形で本文に盛り込んでください。\n" +
-    "引用した箇所の直後に <p class=\"source-citation\">※出典元：自社資料「資料タイトル」</p> を記載すること。\n\n" +
+  return "\n【H2セクション別 参考資料（資料名のみ・中身は未取得）】\n" +
+    "以下のH2には自社資料が指定されていますが、資料の中身を取得できていません。\n" +
+    "プロンプト内の【自社独自情報】に該当する記載があればそれを使い、無ければ資料名や製品名から性能・数値・特徴を推測して書かないでください。\n\n" +
     entries.join("\n") + "\n\n" +
-    "※ 指定のないH2セクションでは、参考資料の強制的な反映は不要です（文脈に合えば自然に活用してもよい）。\n";
+    SECTION_REF_MATERIAL_RULES;
 }
 
 // カスタムインストラクションの管理

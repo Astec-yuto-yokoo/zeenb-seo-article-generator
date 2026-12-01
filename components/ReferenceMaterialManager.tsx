@@ -5,6 +5,9 @@ import {
   listMaterials,
   getExtractedText,
   deleteMaterial,
+  reextractMaterial,
+  isLowTextMaterial,
+  getMaterialProblem,
   formatFileSize,
 } from "../services/referenceMaterialService";
 
@@ -17,6 +20,9 @@ export default function ReferenceMaterialManager() {
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string>("");
+  // 読み取り不足などの注意（一覧の再取得で消えないよう error とは別に持つ）
+  const [notice, setNotice] = useState<string>("");
+  const [reextractingId, setReextractingId] = useState<string>("");
   const [previewText, setPreviewText] = useState<string>("");
   const [previewTitle, setPreviewTitle] = useState<string>("");
   const [showPreview, setShowPreview] = useState(false);
@@ -59,12 +65,20 @@ export default function ReferenceMaterialManager() {
           })
         : [];
 
-      await uploadMaterial(
+      setNotice("");
+      const uploaded = await uploadMaterial(
         file,
         uploadTitle || undefined,
         uploadDescription || undefined,
         tags.length > 0 ? tags : undefined
       );
+      if (uploaded && isLowTextMaterial(uploaded)) {
+        setNotice(
+          "「" + (uploaded.title || uploaded.originalFileName) +
+            "」は本文をほとんど読み取れませんでした。このままでは記事に内容が反映されません。" +
+            (uploaded.extractionError ? "原因: " + uploaded.extractionError : "「再抽出」を試すか、文字を選択できるPDFで登録し直してください。")
+        );
+      }
 
       // フォームリセット
       setUploadTitle("");
@@ -126,6 +140,27 @@ export default function ReferenceMaterialManager() {
     }
   };
 
+  // 再抽出（アップロード時に本文を読み取れなかった資料の読み直し）
+  const handleReextract = async (id: string, fileName: string) => {
+    try {
+      setReextractingId(id);
+      setError("");
+      setNotice("");
+      const result = await reextractMaterial(id);
+      await fetchMaterials();
+      if (result.warning) {
+        setNotice("「" + fileName + "」: " + result.warning);
+      } else if (!result.updated) {
+        setNotice("「" + fileName + "」は読み直しに失敗したため、現在の内容のままにしました。");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError("再抽出に失敗しました: " + msg);
+    } finally {
+      setReextractingId("");
+    }
+  };
+
   // 削除
   const handleDelete = async (id: string, fileName: string) => {
     if (!confirm(fileName + " を削除しますか？")) return;
@@ -170,6 +205,19 @@ export default function ReferenceMaterialManager() {
           <button
             onClick={() => setError("")}
             className="ml-2 text-red-500 hover:text-red-700"
+          >
+            x
+          </button>
+        </div>
+      )}
+
+      {/* 注意表示（読み取り不足など） */}
+      {notice && (
+        <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 text-amber-800 text-sm">
+          {notice}
+          <button
+            onClick={() => setNotice("")}
+            className="ml-2 text-amber-600 hover:text-amber-800"
           >
             x
           </button>
@@ -224,6 +272,9 @@ export default function ReferenceMaterialManager() {
             <div className="flex flex-col items-center gap-2">
               <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500"></div>
               <p className="text-sm text-gray-600">アップロード中...</p>
+              <p className="text-xs text-gray-400">
+                文字を選択できないPDF（パンフレット等）はAIで読み取るため、1〜2分かかります
+              </p>
             </div>
           ) : (
             <div className="flex flex-col items-center gap-3">
@@ -299,6 +350,12 @@ export default function ReferenceMaterialManager() {
                   </span>
                 </div>
 
+                {getMaterialProblem(m) && (
+                  <p className="text-xs bg-red-50 border border-red-200 text-red-700 rounded px-2 py-1.5 mb-3">
+                    {getMaterialProblem(m)}（このまま選んでも記事に内容は反映されません）
+                  </p>
+                )}
+
                 {m.tags && m.tags.length > 0 && (
                   <div className="flex flex-wrap gap-1 mb-3">
                     {m.tags.map(function (tag, idx) {
@@ -327,6 +384,15 @@ export default function ReferenceMaterialManager() {
                   >
                     プレビュー
                   </button>
+                  {m.fileType === "pdf" && m.contentMissing !== true && (
+                    <button
+                      onClick={() => handleReextract(m.id, m.title || m.originalFileName)}
+                      disabled={reextractingId !== ""}
+                      className="px-3 py-1.5 text-xs bg-amber-50 text-amber-700 rounded-lg hover:bg-amber-100 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {reextractingId === m.id ? "読み取り中..." : "再抽出"}
+                    </button>
+                  )}
                   <button
                     onClick={() => handleDelete(m.id, m.originalFileName)}
                     className="px-3 py-1.5 text-xs bg-red-50 text-red-600 rounded-lg hover:bg-red-100 transition-colors"

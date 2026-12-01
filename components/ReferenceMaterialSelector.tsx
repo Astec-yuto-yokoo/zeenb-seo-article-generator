@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import {
   ReferenceMaterial,
   listMaterials,
+  getMaterialProblem,
   formatFileSize,
 } from "../services/referenceMaterialService";
 
@@ -152,6 +153,11 @@ export default function ReferenceMaterialSelector({
                     <p className="text-xs text-gray-400">
                       {formatFileSize(m.fileSize)} /{" "}
                       {m.extractedTextLength.toLocaleString()} 文字
+                      {getMaterialProblem(m) && (
+                        <span className="block text-red-600 font-semibold">
+                          {getMaterialProblem(m)}
+                        </span>
+                      )}
                     </p>
                   </div>
                 </label>

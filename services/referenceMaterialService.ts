@@ -16,7 +16,65 @@ export interface ReferenceMaterial {
   uploadedAt: string;
   extractedTextLength: number;
   status: string;
+  meaningfulTextLength?: number; // ページ区切り・空白を除いた実質文字数（サーバーが算出）
+  extractionMethod?: string; // "text-layer" | "gemini-pdf" | "plain"
+  lowText?: boolean; // 本文をほとんど読み取れていない
+  extractionError?: string; // 読み取りに失敗した理由（あれば）
+  contentMissing?: boolean; // このPCに本文データが無い（別のPCで登録された資料。一覧取得時にサーバーが付与）
 }
+
+// 実質文字数がこれ未満の資料は、記事に反映できる内容がないとみなす（サーバー側の LOW_TEXT_THRESHOLD と揃える）
+export const LOW_TEXT_THRESHOLD = 200;
+
+/** ページ区切りと空白を除いた実質文字数 */
+export function countMeaningfulChars(text: string): number {
+  if (!text) return 0;
+  return text
+    .replace(/--\s*\d+\s*of\s*\d+\s*--/g, "")
+    .replace(/--\s*p\.\s*\d+\s*--/g, "")
+    .replace(/\s+/g, "").length;
+}
+
+/**
+ * 本文をほとんど読み取れていない資料か（アウトライン化PDFの抽出失敗など）
+ * 該当する資料は選んでも記事に内容が反映されないため、UIで警告する
+ */
+export function isLowTextMaterial(m: ReferenceMaterial): boolean {
+  if (m.contentMissing === true) return true;
+  if (m.lowText === true) return true;
+  if (typeof m.meaningfulTextLength === "number") {
+    return m.meaningfulTextLength < LOW_TEXT_THRESHOLD;
+  }
+  return m.extractedTextLength < LOW_TEXT_THRESHOLD;
+}
+
+/**
+ * 資料を記事に反映できない理由（問題がなければ空文字）。UIの警告表示に使う
+ */
+export function getMaterialProblem(m: ReferenceMaterial): string {
+  if (m.contentMissing === true) {
+    return "このPCに本文データがありません（別のPCで登録された資料です）。使う場合はアップロードし直してください";
+  }
+  if (isLowTextMaterial(m)) {
+    return "本文を読み取れていません。参考資料タブで「再抽出」を試してください";
+  }
+  return "";
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: any = null;
+  const timeout = new Promise<never>(function (_, reject) {
+    timer = setTimeout(function () {
+      reject(new Error(label + " がタイムアウトしました（" + ms + "ms）"));
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(function () {
+    if (timer) clearTimeout(timer);
+  }) as Promise<T>;
+}
+
+// 参考資料のAI分析（Gemini）のタイムアウト
+const MATERIAL_ANALYSIS_TIMEOUT_MS = 120000;
 
 export interface ReferenceMaterialWithContent extends ReferenceMaterial {
   extractedText: string;
@@ -132,6 +190,35 @@ export async function getExtractedText(
   }
 
   return response.json();
+}
+
+/**
+ * 保存済みファイルからテキストを抽出し直す（アップロード時に読み取れなかった資料の救済用）
+ */
+export async function reextractMaterial(
+  id: string
+): Promise<{ material: ReferenceMaterial; updated: boolean; warning: string }> {
+  const response = await fetch(
+    getApiBase() + "/api/reference-materials/" + id + "/reextract",
+    {
+      method: "POST",
+      headers: getHeaders(),
+    }
+  );
+
+  if (!response.ok) {
+    const err = await response.json().catch(function () {
+      return { error: "再抽出に失敗しました" };
+    });
+    throw new Error(err.error || "再抽出に失敗しました");
+  }
+
+  const data = await response.json();
+  return {
+    material: data.material,
+    updated: data.updated === true,
+    warning: data.warning ? String(data.warning) : "",
+  };
 }
 
 /**
@@ -352,7 +439,11 @@ export async function analyzeForArticle(
     console.log("🤖 Gemini Flash で参考資料を分析中...");
     var startTime = Date.now();
 
-    var result = await model.generateContent(analysisPrompt);
+    var result = await withTimeout(
+      model.generateContent(analysisPrompt),
+      MATERIAL_ANALYSIS_TIMEOUT_MS,
+      "参考資料のAI分析"
+    );
     var analysisResult = result.response.text();
 
     var elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -376,6 +467,197 @@ export async function analyzeForArticle(
     // フォールバック: 従来の生テキスト注入
     return buildPromptContext(selectedIds);
   }
+}
+
+// ===== H2セクション別の参考資料（執筆時に本文を渡す） =====
+// 構成案のH2で選んだ資料は、以前は「資料名」しか執筆プロンプトに渡っておらず、
+// 執筆AIがファイル名から製品名だけ拾って一般論で説明を埋めていた。
+// 執筆開始時に資料の本文を取得し、そのH2で使える情報を抜き出して渡す。
+
+export interface SectionMaterialRequest {
+  sectionIndex: number; // 構成案 outline[] のインデックス（0始まり）
+  heading: string;
+  subheadings: string[];
+  materialIds: string[];
+}
+
+export interface SectionMaterialDetail {
+  sectionIndex: number;
+  heading: string;
+  materialTitles: string[]; // 本文を読み取れた資料
+  unreadableTitles: string[]; // 本文を読み取れなかった資料（執筆AIに推測で書かせない）
+  content: string; // 執筆プロンプトへ渡す資料情報（空なら材料なし）
+}
+
+// 資料の合計がこの文字数以下なら、AIで抜き出さずそのまま渡す
+const SECTION_RAW_PASS_THROUGH_CHARS = 5000;
+// AIでの抜き出しに渡す1資料あたりの上限
+const SECTION_MAX_CHARS_PER_MATERIAL = 30000;
+// 抜き出しに失敗したときに生テキストで渡す1セクションあたりの上限
+const SECTION_FALLBACK_CHARS = 6000;
+
+function buildRawSectionContent(
+  materials: Array<{ title: string; text: string }>,
+  maxTotalChars: number
+): string {
+  const perMaterial = Math.floor(maxTotalChars / Math.max(materials.length, 1));
+  const parts: string[] = [];
+  for (let i = 0; i < materials.length; i++) {
+    const m = materials[i];
+    let text = m.text;
+    if (text.length > perMaterial) {
+      text = text.substring(0, perMaterial) + "\n（以下省略）";
+    }
+    parts.push("■ " + m.title + "\n" + text);
+  }
+  return parts.join("\n\n");
+}
+
+async function extractSectionFacts(
+  keyword: string,
+  section: SectionMaterialRequest,
+  materials: Array<{ title: string; text: string }>
+): Promise<string> {
+  const apiKey = import.meta.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("Gemini APIキー未設定");
+  }
+
+  const rawParts: string[] = [];
+  for (let i = 0; i < materials.length; i++) {
+    const m = materials[i];
+    let text = m.text;
+    if (text.length > SECTION_MAX_CHARS_PER_MATERIAL) {
+      text = text.substring(0, SECTION_MAX_CHARS_PER_MATERIAL) + "\n（以下省略）";
+    }
+    rawParts.push("【資料" + (i + 1) + "】" + m.title + "\n" + text);
+  }
+
+  const h3List = section.subheadings.length > 0
+    ? section.subheadings.map(function (h) { return "- " + h; }).join("\n")
+    : "（H3なし）";
+
+  const prompt =
+    "あなたは資料の読み取り担当です。以下の自社資料から、記事「" + keyword + "」の次の章で使える情報だけを抜き出してください。\n\n" +
+    "【対象の章】\n" +
+    "H2: " + section.heading + "\n" +
+    "H3:\n" + h3List + "\n\n" +
+    "【自社資料】\n" + rawParts.join("\n\n") + "\n\n" +
+    "【抜き出しルール】\n" +
+    "- 資料ごとに「■ 資料名」の見出しを立て、その下に箇条書きで書く（1資料あたり最大12項目）\n" +
+    "- この章の説明に使える資料固有の情報を優先する（製品・サービスの正式名称、種類やグレード、期待耐用年数、試験名・試験条件・結果、機能とその根拠、対応できる対象、事例の数値、独自のノウハウなど）\n" +
+    "- 数値・単位・試験条件・注記（※）は資料の記載どおりに書く。数値だけ抜き出して条件や注記を落とさない\n" +
+    "- 資料に書かれていないことを補わない。推測・一般論・誇張した言い換えをしない\n" +
+    "- 専門業者向けの細かい作業仕様（希釈率・塗布量・施工間隔など）は、この章の読者に必要な場合だけ含める\n" +
+    "- この章に使える情報がない資料は「■ 資料名」の下に「該当なし」とだけ書く\n" +
+    "- 前置き・後書きは書かない";
+
+  const genAI = new GoogleGenerativeAI(apiKey);
+  const model = genAI.getGenerativeModel({
+    model: "gemini-flash-latest",
+    generationConfig: {
+      temperature: 0.2,
+      maxOutputTokens: 8192,
+    },
+  });
+  const result = await withTimeout(
+    model.generateContent(prompt),
+    MATERIAL_ANALYSIS_TIMEOUT_MS,
+    "H2別参考資料の抜き出し（" + section.heading + "）"
+  );
+  const text = result.response.text();
+  if (!text || countMeaningfulChars(text) < 20) {
+    throw new Error("抜き出し結果が空でした");
+  }
+  return text.trim();
+}
+
+/**
+ * H2ごとに選ばれた参考資料の本文を取得し、執筆プロンプトへ渡す資料情報を作る。
+ * 失敗しても執筆は止めない（読み取れた範囲で渡す。取得できない資料は unreadableTitles に入れる）。
+ */
+export async function buildSectionMaterialDetails(
+  keyword: string,
+  sections: SectionMaterialRequest[]
+): Promise<SectionMaterialDetail[]> {
+  if (!sections || sections.length === 0) return [];
+
+  console.log("📚 H2別の参考資料を読み込み中...", sections.length, "セクション");
+
+  // 同じ資料を複数のH2で選んでいる場合に備えて、取得結果を使い回す
+  const cache: Record<string, { title: string; text: string } | null> = {};
+  async function load(id: string): Promise<{ title: string; text: string } | null> {
+    if (Object.prototype.hasOwnProperty.call(cache, id)) {
+      return cache[id];
+    }
+    try {
+      const data = await getExtractedText(id);
+      cache[id] = {
+        title: data.title || data.originalFileName || id,
+        text: data.extractedText || "",
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error("⚠️ 参考資料テキスト取得失敗 (ID: " + id + "):", msg);
+      cache[id] = null;
+    }
+    return cache[id];
+  }
+
+  const details: SectionMaterialDetail[] = [];
+
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i];
+    const readable: Array<{ title: string; text: string }> = [];
+    const unreadableTitles: string[] = [];
+
+    for (let j = 0; j < section.materialIds.length; j++) {
+      const loaded = await load(section.materialIds[j]);
+      if (!loaded) continue; // 削除済みなど。資料名も分からないため指示に含めない
+      if (countMeaningfulChars(loaded.text) < LOW_TEXT_THRESHOLD) {
+        unreadableTitles.push(loaded.title);
+      } else {
+        readable.push(loaded);
+      }
+    }
+
+    let content = "";
+    if (readable.length > 0) {
+      let totalChars = 0;
+      for (let k = 0; k < readable.length; k++) {
+        totalChars += readable[k].text.length;
+      }
+      if (totalChars <= SECTION_RAW_PASS_THROUGH_CHARS) {
+        content = buildRawSectionContent(readable, SECTION_RAW_PASS_THROUGH_CHARS);
+      } else {
+        try {
+          content = await extractSectionFacts(keyword, section, readable);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.error("⚠️ H2別参考資料の抜き出しに失敗。資料本文を短縮して渡します:", msg);
+          content = buildRawSectionContent(readable, SECTION_FALLBACK_CHARS);
+        }
+      }
+    }
+
+    if (readable.length === 0 && unreadableTitles.length === 0) continue;
+
+    console.log(
+      "  - H2-" + (section.sectionIndex + 1) + "「" + section.heading + "」: 資料" +
+        readable.length + "件 / " + content.length + "文字" +
+        (unreadableTitles.length > 0 ? " / 読み取れない資料" + unreadableTitles.length + "件" : "")
+    );
+
+    details.push({
+      sectionIndex: section.sectionIndex,
+      heading: section.heading,
+      materialTitles: readable.map(function (m) { return m.title; }),
+      unreadableTitles: unreadableTitles,
+      content: content,
+    });
+  }
+
+  return details;
 }
 
 /**

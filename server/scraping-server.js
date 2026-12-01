@@ -1128,11 +1128,13 @@ app.post("/api/resolve-redirects", resolveRedirectsHandler);
 const {
   getMulterUpload,
   handleUpload,
+  handleReextract,
   handleList,
   handleGetExtracted,
   handleDelete,
 } = require("./api/reference-materials.js");
 app.post("/api/reference-materials/upload", getMulterUpload().single("file"), handleUpload);
+app.post("/api/reference-materials/:id/reextract", handleReextract);
 app.get("/api/reference-materials", handleList);
 app.get("/api/reference-materials/:id", handleGetExtracted);
 app.delete("/api/reference-materials/:id", handleDelete);

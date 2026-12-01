@@ -272,11 +272,12 @@ const App: React.FC = () => {
     queueActiveRef.current = queueActive;
   }, [queueActive]);
 
+  // タブを切り替えるたびに取り直す（参考資料タブでの追加・再抽出を構成案のH2別セレクタへ反映するため）
   useEffect(() => {
     listMaterials()
       .then(function(data) { setAvailableMaterials(data); })
       .catch(function(err) { console.warn("参考資料一覧の取得に失敗:", err); });
-  }, []);
+  }, [activeTab]);
 
   // 作業状態の自動保存（変更から500ms後に localStorage へ書き込む）
   // 実行中フラグ・キュー状態・モーダル開閉は保存しない（復元時に API 呼び出しが再発しないようにするため）
@@ -2130,6 +2131,19 @@ const App: React.FC = () => {
                 return Object.keys(map).length > 0 ? map : undefined;
               })() : undefined
             }
+            sectionReferenceMaterialIds={
+              outlineV2 ? (function() {
+                const idMap: Record<number, string[]> = {};
+                for (let i = 0; i < outlineV2.outline.length; i++) {
+                  const sec = outlineV2.outline[i];
+                  if (sec && sec.referenceMaterialIds && sec.referenceMaterialIds.length > 0) {
+                    idMap[i] = sec.referenceMaterialIds;
+                  }
+                }
+                return Object.keys(idMap).length > 0 ? idMap : undefined;
+              })() : undefined
+            }
+            referenceMaterialIds={selectedRefMaterialIds.length > 0 ? selectedRefMaterialIds : undefined}
             onOpenImageAgent={openImageAgentInIframe}
             onClose={() => {
               setShowArticleWriter(false);
