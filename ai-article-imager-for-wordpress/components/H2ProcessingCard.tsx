@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { H2Section } from '../types';
+import { H2Section, InfographicType } from '../types';
 import { generateImage, generatePhotographyPrompt } from '../services/geminiService';
 import { ensure16x9, applyPhotoPostProcessing } from '../services/imageProcessor';
 import { wrapPhotographyPrompt } from '../utils/promptHelper';
+import { generateInfographicImage, rerenderInfographicHtml } from '../services/infographicService';
 import { isGeminiCreditDepletedError, GEMINI_CREDIT_DEPLETED_MESSAGE, GEMINI_CREDIT_DEPLETED_TITLE } from '../utils/geminiErrors';
 
 interface H2ProcessingCardProps {
@@ -20,14 +21,115 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
         section.prompt + (section.backgroundInstruction ? `\n- **背景の指定:** ${section.backgroundInstruction}` : '')
     );
 
+    const [editableInfographicHtml, setEditableInfographicHtml] = useState(section.infographicHtml || '');
+    const isInfographic = section.visualMode === 'infographic';
+
     const handleGenerate = useCallback(async () => {
+        const isFirstGeneration = section.status === 'pending';
+        // 図解にできなかった場合に写真へ切り替えた理由（写真の生成結果と一緒に保存する）
+        let fallbackReason: string | null = null;
+
+        // 図解: H2の本文から図解HTMLを作り、サーバーで画像にする（写真用のベース画像・後処理は使わない）
+        if (section.visualMode === 'infographic') {
+            updateSection({ ...section, status: 'generating', errorMessage: null, errorKind: null, generationStep: '📊 図解を作成中...' });
+            try {
+                const result = await generateInfographicImage(
+                    section.h2Text,
+                    section.sectionText || '',
+                    section.infographicType || 'comparison',
+                    (step) => updateSection({ ...section, status: 'generating', errorMessage: null, errorKind: null, generationStep: step })
+                );
+                setEditableInfographicHtml(result.html);
+                updateSection({
+                    ...section,
+                    status: 'success',
+                    generatedImage: result.image,
+                    infographicHtml: result.html,
+                    mediaId: Math.floor(Math.random() * 1000) + 1,
+                    sourceUrl: "https://your-site.com/wp-content/uploads/2024/h2_" + section.id + ".jpg",
+                    generationStep: null,
+                    errorMessage: null,
+                    errorKind: null,
+                });
+                if (isFirstGeneration) {
+                    onProcessingComplete();
+                }
+                return;
+            } catch (error: any) {
+                console.error('❌ 図解の生成に失敗:', section.h2Text, error);
+                if (isGeminiCreditDepletedError(error)) {
+                    updateSection({
+                        ...section,
+                        status: 'error',
+                        errorMessage: GEMINI_CREDIT_DEPLETED_MESSAGE,
+                        errorKind: 'credit_depleted',
+                        generationStep: null,
+                    });
+                    if (isFirstGeneration) {
+                        onProcessingComplete();
+                    }
+                    return;
+                }
+                // 図解を作れなかったH2は写真で生成する（画像なしのH2を残さない）
+                const reason = error instanceof Error ? error.message : String(error);
+                fallbackReason = '図解を作れなかったため写真に切り替えました（' + reason + '）';
+                console.warn('↩️ ' + fallbackReason);
+            }
+        }
+
+        // ここから写真。図解から切り替えた場合は visualMode を写真に直した section を使う
+        const photoSection: H2Section = fallbackReason !== null
+            ? { ...section, visualMode: 'photo', infographicReason: fallbackReason }
+            : section;
+        await generatePhoto(photoSection, isFirstGeneration);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [section, updateSection, onProcessingComplete, editablePrompt]);
+
+    // 手で直した図解HTMLを画像にし直す
+    const handleRerenderInfographic = useCallback(async () => {
+        updateSection({ ...section, status: 'generating', errorMessage: null, errorKind: null, generationStep: '🖼️ 図解を画像にしています...' });
+        try {
+            const result = await rerenderInfographicHtml(editableInfographicHtml, section.h2Text, section.sectionText || '');
+            updateSection({
+                ...section,
+                status: 'success',
+                generatedImage: result.image,
+                infographicHtml: result.html,
+                generationStep: null,
+                errorMessage: null,
+                errorKind: null,
+            });
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            updateSection({ ...section, status: 'error', errorMessage: message, errorKind: null, generationStep: null });
+        }
+    }, [section, updateSection, editableInfographicHtml]);
+
+    // 写真／図解の切り替え（切り替えたら未生成に戻す）
+    const handleChangeVisualMode = (mode: 'photo' | 'infographic') => {
+        if (mode === (section.visualMode || 'photo')) {
+            return;
+        }
+        updateSection({
+            ...section,
+            visualMode: mode,
+            infographicType: mode === 'infographic' ? (section.infographicType || 'comparison') : section.infographicType,
+            infographicReason: mode === 'infographic' ? '手動で図解に切り替え' : '手動で写真に切り替え',
+            status: 'pending',
+            generatedImage: null,
+            errorMessage: null,
+            errorKind: null,
+            generationStep: null,
+        });
+    };
+
+    const generatePhoto = async (section: H2Section, isFirstGeneration: boolean) => {
         if (!section.baseImage) {
             updateSection({ ...section, status: 'error', errorMessage: "No base image selected." });
             onProcessingComplete();
             return;
         }
 
-        const isFirstGeneration = section.status === 'pending';
         updateSection({ ...section, status: 'generating', errorMessage: null, errorKind: null, generationStep: 'Starting...' });
 
         try {
@@ -127,7 +229,7 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
                 onProcessingComplete();
             }
         }
-    }, [section, updateSection, onProcessingComplete, editablePrompt]);
+    };
 
     useEffect(() => {
         if (startProcessing && section.status === 'pending') {
@@ -146,7 +248,11 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
     };
     
     const isGenerated = section.status === 'success' || section.status === 'error';
-    const buttonText = section.status === 'generating' ? 'Generating...' : isGenerated ? 'Regenerate Image' : 'Generate Image';
+    const buttonText = section.status === 'generating'
+        ? 'Generating...'
+        : isInfographic
+            ? (isGenerated ? '図解を作り直す' : '図解を生成')
+            : (isGenerated ? 'Regenerate Image' : 'Generate Image');
 
 
     return (
@@ -155,6 +261,9 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
                 <div className="flex-1">
                     <div className="flex items-center">
                         <span className={`px-2 py-1 text-xs font-semibold rounded-full ${getStatusColor()}`}>{section.status}</span>
+                        <span className={`ml-2 px-2 py-1 text-xs font-semibold rounded-full ${isInfographic ? 'bg-amber-100 text-amber-800' : 'bg-slate-100 text-slate-600'}`}>
+                            {isInfographic ? '📊 図解' : '📷 写真'}
+                        </span>
                         <h3 className="ml-3 text-lg font-semibold text-gray-800">{section.h2Text}</h3>
                     </div>
                 </div>
@@ -169,6 +278,57 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
                     <div>
                         <h4 className="font-semibold text-gray-700 mb-2">Details</h4>
                         <div className="text-sm space-y-3">
+                            <div>
+                                <p className="font-medium text-gray-600 mb-1">画像の種類:</p>
+                                <div className="flex items-center gap-2">
+                                    <select
+                                        value={isInfographic ? 'infographic' : 'photo'}
+                                        disabled={section.status === 'generating'}
+                                        onChange={(e) => handleChangeVisualMode(e.target.value === 'infographic' ? 'infographic' : 'photo')}
+                                        className="p-2 border border-gray-300 rounded-md bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                    >
+                                        <option value="photo">写真</option>
+                                        <option value="infographic">図解</option>
+                                    </select>
+                                    {isInfographic && (
+                                        <select
+                                            value={section.infographicType || 'comparison'}
+                                            disabled={section.status === 'generating'}
+                                            onChange={(e) => updateSection({ ...section, infographicType: e.target.value as InfographicType, status: 'pending', generatedImage: null, errorMessage: null })}
+                                            className="p-2 border border-gray-300 rounded-md bg-white text-gray-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                                        >
+                                            <option value="comparison">比較</option>
+                                            <option value="steps">手順</option>
+                                            <option value="timeline">時系列</option>
+                                            <option value="decision">条件分岐</option>
+                                            <option value="breakdown">内訳</option>
+                                        </select>
+                                    )}
+                                </div>
+                                {section.infographicReason && (
+                                    <p className="mt-1 text-xs text-gray-500">{section.infographicReason}</p>
+                                )}
+                            </div>
+                            {isInfographic && (
+                                <div className="bg-gray-50 p-3 rounded-md">
+                                    <label htmlFor={`infographic-html-${section.id}`} className="font-semibold text-gray-600">図解HTML（文字を直して再描画できます）:</label>
+                                    <textarea
+                                        id={`infographic-html-${section.id}`}
+                                        value={editableInfographicHtml}
+                                        onChange={(e) => setEditableInfographicHtml(e.target.value)}
+                                        placeholder="生成後にここへ図解のHTMLが入ります"
+                                        className="mt-1 block w-full h-48 p-2 text-xs font-mono text-gray-800 bg-white border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-indigo-500 focus:border-indigo-500"
+                                    />
+                                    <button
+                                        onClick={handleRerenderInfographic}
+                                        disabled={section.status === 'generating' || editableInfographicHtml.trim() === ''}
+                                        className="mt-2 px-3 py-1.5 bg-white border border-indigo-500 text-indigo-600 text-xs font-semibold rounded-md hover:bg-indigo-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        このHTMLで再描画
+                                    </button>
+                                </div>
+                            )}
+                            {!isInfographic && (<>
                             <div>
                                 <p className="font-medium text-gray-600 mb-1">Base Image:</p>
                                 {availableImages && availableImages.length > 0 ? (
@@ -217,6 +377,7 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
                                     aria-label="Editable prompt"
                                 />
                             </div>
+                            </>)}
                         </div>
                     </div>
                     <div className="flex flex-col items-center justify-center">
@@ -240,7 +401,10 @@ export const H2ProcessingCard: React.FC<H2ProcessingCardProps> = ({ section, upd
                         {section.status === 'error' && section.errorKind !== 'credit_depleted' && (
                             <div className="text-red-500 p-4">{section.errorMessage}</div>
                         )}
-                        {section.status === 'pending' && section.baseImage && (
+                        {section.status === 'pending' && isInfographic && (
+                            <div className="text-center text-gray-400 p-4 text-sm">本文から図解を作成します</div>
+                        )}
+                        {section.status === 'pending' && !isInfographic && section.baseImage && (
                            <img src={section.baseImage} alt="Base" className="w-full h-full object-cover opacity-50" />
                         )}
                         </div>

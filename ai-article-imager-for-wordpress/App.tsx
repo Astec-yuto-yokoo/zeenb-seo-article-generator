@@ -6,6 +6,7 @@ import {
   parseHtmlSimple,
   parseHtmlWithFilenameMatching,
 } from "./utils/intelligentParser";
+import { applyInfographicSelection } from "./services/infographicService";
 import {
   loadDefaultImages,
   createFileFromBase64,
@@ -505,6 +506,11 @@ const App: React.FC<AppProps> = ({ initialArticleData }) => {
           );
           sections = parseHtmlSimple(articleHtml, baseImageMap, promptStyle);
         }
+
+        // 話が込み入ったH2だけ図解にする（判定に失敗しても全H2を写真として続行する）
+        sections = await applyInfographicSelection(sections, articleHtml, (msg) =>
+          setProcessingMessage(msg)
+        );
 
         setH2Sections(sections);
         setProcessingMessage("");

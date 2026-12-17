@@ -134,6 +134,13 @@ app.use("/api", apiLimiter);
 const { resolveRedirectsHandler } = require("./api/resolve-redirects.js");
 app.post("/api/resolve-redirects", resolveRedirectsHandler);
 
+// 図解（インフォグラフィック）HTMLを1920×1080の画像にする（画像生成エージェント用）
+// initBrowser は関数宣言のため巻き上げで参照できる
+const { createRenderInfographicHandler } = require("./api/render-infographic.js");
+app.post("/api/render-infographic", createRenderInfographicHandler(function () {
+  return initBrowser();
+}));
+
 // Google Search API設定
 const GOOGLE_API_KEY =
   process.env.GOOGLE_API_KEY || process.env.VITE_GOOGLE_API_KEY;
@@ -738,7 +745,8 @@ app.post("/api/wordpress/upload-image", async (req, res) => {
     const formData = new FormData();
     formData.append("file", buffer, {
       filename: filename,
-      contentType: "image/jpeg",
+      // 図解は透過PNG、写真はJPEGで届く（data URL の種類で判定）
+      contentType: /^data:image\/png;/i.test(base64Image) ? "image/png" : "image/jpeg",
     });
 
     if (title) formData.append("title", title);

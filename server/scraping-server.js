@@ -1124,6 +1124,10 @@ app.post("/api/site-pages/clear-cache", clearSitePageCache);
 const { resolveRedirectsHandler } = require("./api/resolve-redirects.js");
 app.post("/api/resolve-redirects", resolveRedirectsHandler);
 
+// 図解（インフォグラフィック）HTMLを1920×1080の画像にする（画像生成エージェント用）
+const { createRenderInfographicHandler } = require("./api/render-infographic.js");
+app.post("/api/render-infographic", createRenderInfographicHandler(initBrowser));
+
 // 参考資料（独自情報ソース）APIエンドポイント
 const {
   getMulterUpload,
@@ -1284,7 +1288,8 @@ app.post("/api/wordpress/upload-image", async (req, res) => {
     const formData = new FormData();
     formData.append("file", buffer, {
       filename: filename,
-      contentType: "image/jpeg",
+      // 図解は透過PNG、写真はJPEGで届く（data URL の種類で判定）
+      contentType: /^data:image\/png;/i.test(base64Image) ? "image/png" : "image/jpeg",
     });
 
     if (title) formData.append("title", title);

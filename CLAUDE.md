@@ -71,7 +71,7 @@ zeenb-seo-article-generator/
 │   ├── scraping-server.js     # メインサーバー（SearchAPI + Puppeteer）
 │   ├── eng.traineddata        # Tesseract OCR 英語データ
 │   ├── jpn.traineddata        # Tesseract OCR 日本語データ
-│   └── api/                   # 補助エンドポイント（Drive, Sheets, リンク検証）
+│   └── api/                   # 補助エンドポイント（Drive, Sheets, リンク検証, 図解の画像化）
 ├── ai-article-imager-for-wordpress/  # 画像生成エージェント（サブプロジェクト・ポート5181）
 │   └── image-generation-agent/      # Vue/Vite副プロジェクト
 ├── docs/                      # デプロイ・セットアップドキュメント
@@ -167,6 +167,25 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
 - **テキスト処理**: 撮影指示文（`generatePhotographyPrompt`）・背景提案（`generateBackgroundInstruction`）は `TEXT_MODEL`＝`gemini-pro-latest`、画像内文字検出（`checkForTextInImage`）・alt要約（`summarizeText`）は `TEXT_MODEL_FAST`＝`gemini-flash-latest`（本体と同じエイリアス）
 - **テキスト処理に画像モデルを使わないこと**（撮影指示文の質が画像の出来を左右するため）
 - 3プロジェクト共通反映対象（apaman / zeenb / factory）
+
+## 図解（インフォグラフィック）の差し込み（画像生成エージェント）
+
+話が込み入ったH2だけ、写真の代わりに図解を1枚入れる。全H2には入れない。3プロジェクト共通反映対象（apaman / zeenb / factory。配色の `PALETTE`・`ICON_GUIDE` の用途の言葉・既定のバックエンドポートだけがプロジェクト固有）。
+
+- **要否の判定**（`ai-article-imager-for-wordpress/services/infographicService.ts` の `selectInfographicSections()`）: 記事HTMLをH2ごとの本文に直し、`gemini-flash-latest` に複雑さ（1〜5）と種類（比較 / 手順 / 時系列 / 条件分岐 / 内訳）を判定させる。複雑さ4以上（`MIN_COMPLEXITY_SCORE`）のH2だけを対象にし、1記事最大3枚（`MAX_INFOGRAPHICS_PER_ARTICLE`）。FAQ・まとめ・お問い合わせ・まとめ直前のH2（自社サービス訴求）はコードで除外する。**閾値を下げない・上限を増やさない**（「必要な場合のみ」が要件。本文の表と同じ内容の図や、並列の箇条書きの図が増える）
+- 判定は `App.tsx` の `handleProcessArticle()` が H2 分割の直後に `applyInfographicSelection()` で行う。判定に失敗しても全H2を写真として続行する（非致命）
+- **図解の作り方**: `gemini-pro-latest` に図解のHTML（`<div class="ig">…`、見た目は `INFOGRAPHIC_CSS` の定義済みクラス）を書かせ、サーバーの `POST /api/render-infographic`（`server/api/render-infographic.js`）が Puppeteer で 1920×1080 の透過PNGにする（`transparent: true`。背景・帯などの装飾は付けず、記事の地の色にそのまま載せる）。**画像生成モデル（`gemini-3-pro-image`）に図解を描かせない**（日本語の誤字・数値の取り違えが起き、画像内の文字は校閲でも検出できない）
+- **本文にない数値を入れさせない**: `findUnsupportedNumbers()` が図解の数値を H2 の本文と照合し、本文にない数値があれば作り直す（1桁の整数は番号・個数として対象外）。画面からはみ出した場合（サーバーが `overflow: true` を返す）も作り直す。合計3回で直らなければ例外を投げ、`H2ProcessingCard.tsx` がそのH2を写真に切り替えて生成する（画像なしのH2を残さない）。**この照合・はみ出し検出・写真への切り替えを外さない**
+- 説明のない項目は項目名だけにさせる（プロンプトの内容ルール5）。外すと、項目名の言い換えや本文にない順序・理由で欄を埋める
+- **描画エンドポイントの安全対策**: JavaScript 無効・`data:` 以外のリクエストを遮断・`<script>` や `on*` 属性を除去してから描画する。**外部の画像・フォント・CSSを読めるようにしない**（SSRF防止）。`scraping-server.js` と `scraping-server-full.js` の両方に登録する
+- **図解には写真用の処理を通さない**: ベース画像・撮影指示文・`wrapPhotographyPrompt()`（文字禁止）・`applyPhotoPostProcessing()`（グレイン等）は写真だけ。図解に通すと文字が劣化する
+- **UI**: 各H2カードに「写真／図解」の切り替えと図解の種類の選択、図解HTMLの編集欄と「このHTMLで再描画」ボタンがある（再描画でも数値の照合は行う）
+- **デザイン**: 配色は `infographicService.ts` の `PALETTE`（zeenb は zeenb.astecpaints.jp/journal のCSSに合わせた緑 `#009c74`・黄緑 `#66a236` と、その中間の `#3aa364` を強調色にする。ロゴ色のオレンジ `#eb6120` は使わない）。**オレンジなど彩度の高い暖色を強調色に戻さない**（番号・矢印・数値だけが浮いて見えるとの指摘で外した）。**図の中にタイトル・リード文・上端の帯・背景色は入れない**（H2見出しの直下に置くため。骨組みは `.ig > .ig-body` と任意の `.ig-note` だけ）
+- **透過PNGの入稿**: `wordpressService.ts` は data URL の種類でファイル名の拡張子（`.png` / `.jpg`）を決め、サーバーの `upload-image`（`scraping-server.js` / `scraping-server-full.js`）も同じく `contentType` を切り替える。**図解を canvas 経由の JPEG 変換（`ensure16x9` 等）に通さない**（透過部分が黒くなる）
+- **アイコン**: `ICONS` に定義した線画（22種）から、AIに名前だけを選ばせる（`<span class="ig-icon" data-icon="名前"></span>`）。CSSのマスク画像（`data:` URI）で描くので外部読み込みは発生しない。定義にない名前は `normalizeIcons()` が `check` に置き換える。**AIに SVG や絵文字を直接書かせない**。アイコンを足すときは `ICONS` と `ICON_GUIDE` の両方に追加する
+- **改行**: `.ig{word-break:auto-phrase}` と `text-wrap:balance` で文節単位に折り返す（外すと「同/時施工」「注/意」のように単語の途中や1文字だけで改行される）。描画に使う Chrome が古いと効かない
+- 入稿は写真と同じ経路（H2直下に1枚・`wp:image` ブロック）
+- フォントは描画するPCのシステムフォント（Mac はヒラギノ）。バックエンドのコードを変えた場合はサーバーの再起動が必要
 
 ## 作業状態の永続化（セッション復元）
 
@@ -288,6 +307,7 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
       Phase 2（順次）: 出典エージェント3個 + 社内ライブラリ照合（Dify Workflow）
       Phase 3（統合）: IntegrationAgent（75点以上で合格。ただし事実確認の重大な誤り・検証未完了は点数に関係なく不合格）
   → 記事修正（人間確認後ボタン押下時のみ）
+  → 画像生成エージェント（H2ごとに写真を生成。話が込み入ったH2だけ図解に置き換え、最大3枚）→ WordPress入稿
 ```
 
 - **競合調査（`competitorResearchWithWebFetch.ts`）のエラー処理**: 冒頭で `isBackendReachable()`（`/api/health`）によりバックエンドの死活を確認し、未起動なら `RENDER_SERVER_DOWN: …` で即停止する。共通トピック抽出（Gemini flash）は `callGeminiWithRetry` で再試行し、失敗しても空配列で続行する（非致命）。ネットワーク系エラーは内部コード `RENDER_RESTART_REQUIRED: <原因>` に変換する（コードはキュー実行の復旧判定で使うため削除禁止。原因の詳細を必ず後ろに付ける）。画面表示は `App.tsx` の `toUserFacingAnalysisError()` が内部コードを利用者向け文言＋詳細に変換する。内部コードだけを画面に出してはならない。3プロジェクト共通反映対象

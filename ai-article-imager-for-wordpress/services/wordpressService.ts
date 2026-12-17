@@ -16,7 +16,9 @@ export const uploadImage = async (
     base64Image: string,
     section: H2Section
 ): Promise<{ id: number; source_url: string }> => {
-    const filename = `image-for-h2-${section.id}.jpg`;
+    // 図解は透過PNG、写真はJPEG
+    const extension = base64Image.indexOf('data:image/png') === 0 ? 'png' : 'jpg';
+    const filename = `image-for-h2-${section.id}.${extension}`;
 
     const response = await fetch(`${API_BASE_URL}/wordpress/upload-image`, {
         method: 'POST',
