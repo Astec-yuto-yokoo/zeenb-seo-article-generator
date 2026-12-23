@@ -257,7 +257,7 @@ html_edit_rules:
     legal_notes_section_title: "法的注記"
   formatting:
     headings: ["h2","h3","h4"]
-    allowed_tags: ["p","h2","h3","h4","ol","ul","li","strong","em","code","pre","blockquote","table","thead","tbody","tr","th","td","a","img","sup","sub","small","hr"]
+    allowed_tags: ["p","h2","h3","h4","ol","ul","li","strong","em","code","pre","blockquote","table","thead","tbody","tr","th","td","a","img","sup","sub","small","span","hr"]
   do_not_add:
     - "<!doctype html>"
     - "<html>"

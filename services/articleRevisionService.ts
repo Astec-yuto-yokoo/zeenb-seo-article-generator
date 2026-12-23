@@ -9,6 +9,7 @@ import { slackNotifier } from "./slackNotificationService";
 import { curriculumDataService } from "./curriculumDataService";
 import { numberArticleHeadings } from "../utils/headingNumberer";
 import { wrapAnnotationsInSmall } from "../utils/annotationFormatter";
+import { EMPHASIS_RULES, normalizeEmphasis } from "../utils/emphasisFormatter";
 // latestAIModelsは汎用化のため削除
 
 // Gemini APIクライアントの初期化
@@ -141,10 +142,7 @@ meta:
 - 【重要】リード文は一文ごとに<p>タグで囲む（複数文を1つの<p>にまとめない）
 
 ## 強調ルール
-- HTMLタグ：<strong>タグで重要部分を強調
-- 強調対象：各見出しの結論文、数値・条件・判断基準
-- 頻度：1見出しあたり1-3箇所
-- 制限：同一段落文字数の10%以内
+${EMPHASIS_RULES}
 - 公式定義/ガイドラインは短文引用＋近傍に出典リンク
 - 【重要】見出しタグ内での<strong>使用禁止：
   - <h2>〜</h2>タグの中では<strong>タグを削除する
@@ -201,7 +199,7 @@ meta:
 - 数値は前提・条件・出所とセットで提示（単位・分母・時点を明記）
 - Before/After/Deltaを分離して明確に記載
 - 期間・前提（例：3営業日・毎日・1本あたりなど）があれば併記
-- 主要数値は<strong>太字</strong>で強調（例：<strong>24時間→10秒</strong>）
+- 主要数値を含む文は、強調ルールに従って一文全体を強調（数値だけの太字は禁止）
 - 出典は本文近傍にdofollowで明記（タイトル）
 
 ### サービスの特徴
@@ -280,7 +278,7 @@ logic_methods:
   
 ## micro_templates（文章パターン集）
 micro_templates:
-  conclusion_snippet: "結論：<strong>〜</strong>。"
+  conclusion_snippet: "<strong>〜。</strong>"
   decision_snippet: "〜なら、〜を選ぶべきです。理由は〜。"
   steps_intro: "最短手順は次の3つです。"
   caution_snippet: "よくある失敗は〜。避けるには〜。"
@@ -289,7 +287,7 @@ micro_templates:
 ## samples（具体的な文章例）
 samples:
   sample_paragraph: |
-    結論：<strong>業務効率化の成否は"課題に最適化した設計"が最短で成果に直結します</strong>。
+    <strong>業務効率化の成否は"課題に最適化した設計"が最短で成果に直結します。</strong>
     部門ごとに優先課題が異なるためです。現場担当は実務フローの改善を重視し、管理部門はコスト削減を優先します。
   sample_criteria: |
     - <strong>費用対効果</strong>：投資額あたりの削減コスト/時間
@@ -320,7 +318,7 @@ self_checklist:
     - "[ ] 一文≤80字/平均40–60字"
     - "[ ] 主述ねじれ無し・語尾/書き出し同型3連続回避"
   emphasis_links:
-    - "[ ] 各見出しの<strong>は1–3箇所、本文全体で10%未満"
+    - "[ ] 強調は各見出し1–2文、黄色マーカー（span class=marker）はH2ごとに1文まで、どちらも文頭から文末まで囲んでいる"
 
 ## per_heading_requirements（見出し単位の要件）
 per_heading_requirements:
@@ -1716,6 +1714,8 @@ ${userPrompt}
 - HTMLタグ構造を維持する（WordPress Gutenberg互換のwp:コメントタグも保持）
 - 文体（です・ます調）を維持する
 - <b>タグではなく<strong>タグを使う
+- 既存の強調（<strong> と <span class="marker">）は、指示がない限り維持する
+${EMPHASIS_RULES}
 - 箇条書きは <!-- wp:list --> / <!-- wp:list-item --> の構造を維持する
 - テーブルは <!-- wp:table --> / <figure class="wp-block-table"> の構造を維持する
 - 出典URLのaタグは削除しない
@@ -1750,7 +1750,9 @@ ${userPrompt}
 
     // セクションを結合して全体に番号を振り直す（H2追加・削除に対応）
     const revisedFull = wrapAnnotationsInSmall(
-      numberArticleHeadings(beforeSection + revisedSection + afterSection)
+      normalizeEmphasis(
+        numberArticleHeadings(beforeSection + revisedSection + afterSection)
+      )
     );
     console.log(`✅ 記事H2セクション修正完了: 「${h2Heading}」`);
     return revisedFull;
@@ -1848,6 +1850,8 @@ ${charCountInstruction}
 - HTMLタグ構造を維持する（WordPress Gutenberg互換のwp:コメントタグも保持）
 - 文体（です・ます調）を維持する
 - <b>タグではなく<strong>タグを使う
+- 既存の強調（<strong> と <span class="marker">）は、指示がない限り維持する
+${EMPHASIS_RULES}
 - 箇条書きは <!-- wp:list --> / <!-- wp:list-item --> の構造を維持する
 - テーブルは <!-- wp:table --> / <figure class="wp-block-table"> の構造を維持する
 - 出典URLのaタグは削除しない

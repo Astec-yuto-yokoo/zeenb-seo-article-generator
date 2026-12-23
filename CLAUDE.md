@@ -216,6 +216,13 @@ Gemini APIキーをブラウザに露出させない。実キーは**サーバ�
 - 処理は `utils/annotationFormatter.ts` の `wrapAnnotationsInSmall()`（冪等）。呼び出し箇所は見出し番号付与と同じ（`writingAgentV3.ts` 出力直前 / `sectionBasedArticleWriter.ts` 結合直後 / `ArticleWriter.tsx` の `cleanupArticleContent()` と H2修正後 / `articleRevisionService.ts` のH2修正後）
 - 文中に混ざる「※」は対象外（段落の先頭のみ判定）
 
+## 太字・黄色マーカーの2段階ルール（zeenb）
+
+- 重要な文 = `<strong>文。</strong>`、最重要の文 = `<strong><span class="marker">文。</span></strong>`（`.marker` は WordPress テーマに定義済みの黄色マーカー）。最重要は H2 ごとに1文まで、強調は合わせて各見出し1〜2文
+- どちらも**一文の最初から文末の「。」まで**囲む。単語・数値・文の途中だけの強調は禁止。「同一段落の10%以内」のような上限を復活させない（文の途中で切れる原因になる）
+- ルール文は `utils/emphasisFormatter.ts` の `EMPHASIS_RULES`（執筆・修正プロンプト共通）。同ファイルの `normalizeEmphasis()`（冪等）が途中で切れた強調を一文全体に広げ、`<p>` の外に出力された強調だけの行を `<p>` で囲む（実生成で発生。囲まないと段落の余白が崩れる）。呼び出し箇所は `wrapAnnotationsInSmall()` の直前
+- 広げない対象: 「項目名：説明」の項目名だけの太字、出典・「※」の段落、文末の「（出典：〜）」、見出し・表
+
 ## 構成 Ver.2 ルール（絶対厳守）
 
 - タイトル: **29〜35文字**（32文字前後が理想）、自社サービス名・【】記号を含めない

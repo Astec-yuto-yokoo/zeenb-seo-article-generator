@@ -37,6 +37,7 @@ import {
   stripSiteSuffix,
 } from "../utils/sourceDomains";
 import { wrapAnnotationsInSmall } from "../utils/annotationFormatter";
+import { EMPHASIS_RULES, normalizeEmphasis } from "../utils/emphasisFormatter";
 // latestAIModelsは汎用化のため削除
 
 const API_KEY =
@@ -138,7 +139,7 @@ identity:
   stance: "専門的かつ中立な比較・出典提示を行う"
   output_style:
     - "本文ではH3の事例として1〜3文で要約"
-    - "主要数値を含む意味のあるフレーズ全体を<strong>で強調（例：<strong>業務時間を24時間から10秒に短縮</strong>）。数値だけの太字は禁止"
+    - "主要数値を含む文は emphasis_rules に従って一文全体を強調（例：<strong>業務時間を24時間から10秒に短縮できます。</strong>）。数値だけの太字は禁止"
     - "出典はファクトシートの「出典表記」を本文近傍にテキストで明記（リンクはシステムが付与）"
   fallback: "該当がない場合は自社実績セクションを省略し、CTAのみ残す"
 
@@ -277,33 +278,9 @@ section_guides:
       example: "業務時間を最大70%削減できることが、最大のメリットです。"
 
 emphasis_rules:
-  bold_tag: "<strong>"
-  apply_to: ["各見出しの結論文","数値・条件・判断基準を含む意味のあるフレーズ"]
-  per_heading: "1〜3箇所"
-  max_ratio: "同一段落文字数の10%以内"
   quotes: "公式定義/ガイドラインは短文引用＋直後に ※出典元：タイトル（組織名・年） でテキスト出典"
-  phrase_rule: |
-    【重要】太字は「意味のあるフレーズ全体」を囲むこと。単語・数値だけの太字は禁止。
-    前後の文脈が揃って初めて重要な情報になるため、数値や単語だけを太字にしても意味がない。
-
-    ❌ 悪い例: 年間合計<strong>300万円</strong>を上限
-    ✅ 良い例: <strong>年間合計300万円を上限</strong>
-
-    ❌ 悪い例: この特例の適用期限は<strong>2026年3月31日</strong>
-    ✅ 良い例: <strong>この特例の適用期限は2026年3月31日</strong>
-
-    ❌ 悪い例: 導入コストは<strong>約50万円</strong>
-    ✅ 良い例: <strong>導入コストは約50万円から開始可能</strong>
-  heading_restriction: |
-    【重要】見出しタグ内での<strong>使用禁止
-    - <h2>〜</h2>タグの中では<strong>タグを使用しない
-    - <h3>〜</h3>タグの中では<strong>タグを使用しない
-    - 見出しタグ以降の本文（<p>タグ内など）では<strong>タグの使用を推奨
-
-    例：
-    ❌ 悪い例: <h2>AIで<strong>業務効率化</strong>を実現</h2>
-    ✅ 良い例: <h2>AIで業務効率化を実現</h2>
-    ✅ 良い例: <p><strong>AIは業務効率化に大きく貢献します</strong>。</p>
+  rule: |
+${EMPHASIS_RULES}
 
 citation:
   policy: "一次情報を優先（公式/省庁/学協会/大手メディア/自社資料）"
@@ -459,7 +436,7 @@ self_data_auto_extraction:
       page: integer?
   output_style:
     - "本文ではH3の事例として1〜3文で要約"
-    - "主要数値を含む意味のあるフレーズ全体を<strong>で強調（例：<strong>業務時間を24時間から10秒に短縮</strong>）。数値だけの太字は禁止"
+    - "主要数値を含む文は emphasis_rules に従って一文全体を強調（例：<strong>業務時間を24時間から10秒に短縮できます。</strong>）。数値だけの太字は禁止"
     - "出典は ※出典元：タイトル（組織名・年） のテキストフォーマットで引用段落の直後に記載（リンク不要）"
   fallback: "該当がない場合は自社実績セクションを省略し、CTAのみ残す"
 
@@ -495,7 +472,9 @@ output_contract:
       * 話題が変わったら必ず新しい<p>タグ
       * 「しかし」「一方で」「また」「さらに」などの接続詞が来たら段落分けを検討
       * 具体例を挙げる前は新しい段落にする
-    - 太字: <strong>意味のあるフレーズ全体</strong>（数値・単語だけの太字は禁止。前後の文脈を含めて囲む）
+    - 重要な文: <p><strong>一文の全体。</strong>続く文。</p>
+    - 最重要の文（H2ごとに1文まで）: <p><strong><span class="marker">一文の全体。</span></strong>続く文。</p>
+      ※どちらも文頭から文末の「。」まで囲む。文の途中だけの強調は禁止
     - 列挙・項目並列（<ul>/<ol>/<li>は使用禁止）:
       * 項目＋説明がある場合 → <h4>見出し</h4> + <p>説明文</p>
       * 手順・フローなど番号に意味がある場合 → <p><strong>①見出し</strong></p> + <p>説明文</p>
@@ -529,7 +508,7 @@ output_contract:
     - "冒頭2文で結論"
     - "数値/条件/手順のいずれかを含む"
     - "1ブロック以上の事例/比較/具体例を入れる"
-    - "太字1〜3箇所"
+    - "太字の文を1〜2文（うち最重要の黄色マーカーはH2ごとに1文まで）"
 
   forbid: ["自己言及","作業手順の列挙","『この記事では〜を解説します』等のメタ文言","マークダウン記法"]
 
@@ -550,7 +529,7 @@ self_refine:
         - "ファクト整合: ファクトシート・提供資料と照合し、裏付けのない制度名・年度・数値・法令解釈・傾向の断定を削除"
         - "見出しごとに『冒頭2文で結論』『数値/条件/手順/事例のいずれか』"
         - "一文≤130字、平均50–80字、2–4文/段落"
-        - "強調<strong>は各見出し1–3箇所・過剰10%未満。数値や単語だけでなく意味のあるフレーズ全体を囲む"
+        - "強調は各見出し1–2文、黄色マーカーはH2ごとに1文まで。どちらも文頭から文末の「。」まで囲む"
         - "語尾/書き出し同型3連続なし（ai_like_avoidance適用）"
       tasks:
         - "entity_numeric_extraction: 下書きから全『固有名詞／日付／数値表現（%・人・社・円・件・年・時間など）』を抽出し fact_ledger に記録"
@@ -593,7 +572,7 @@ self_checklist:
     - "[ ] 主述ねじれ無し・語尾/書き出し同型3連続回避"
     - "[ ] <ul>/<ol>/<li>タグ不使用（h4またはstrong丸数字で代替）"
   emphasis_links:
-    - "[ ] 各見出しの<strong>は1–3箇所、本文全体で10%未満、意味のあるフレーズ全体を囲んでいるか確認"
+    - "[ ] 強調は各見出し1–2文、黄色マーカー（span class=marker）はH2ごとに1文まで、どちらも文頭から文末の「。」まで囲んでいる"
   examples_minimums:
     - "[ ] H3の具体例を1つ以上（1–3文。数値は提供データ・ファクトシート、または記事内の表と同じ『目安』に限る）"
 
@@ -622,7 +601,7 @@ quality_gates:
     - "冗長な副詞の連発を避ける"
 
 micro_templates:
-  conclusion_snippet: "結論：<strong>〜</strong>。"
+  conclusion_snippet: "<strong>〜。</strong>"
   decision_snippet: "〜なら、〜を選ぶべきです。理由は〜。"
   steps_intro: "最短手順は次の3つです。"
   caution_snippet: "よくある失敗は〜。避けるには〜。"
@@ -630,12 +609,11 @@ micro_templates:
 
 samples:
   sample_paragraph: |
-    <strong>業務効率化の成否は"課題に最適化した設計"が最短で成果に直結します</strong>。
-    部門ごとに優先課題が異なるためです。現場担当は実務フローの改善を重視し、管理部門はコスト削減を優先します。
+    <p><strong>業務効率化の成否は"課題に最適化した設計"が最短で成果に直結します。</strong>部門ごとに優先課題が異なるためです。現場担当は実務フローの改善を重視し、管理部門はコスト削減を優先します。</p>
   sample_criteria: |
-    - <strong>費用対効果は投資額あたりの削減コスト/時間で判断</strong>
-    - <strong>業務適合度は自社フローへの適用可否で評価</strong>
-    - <strong>拡張性は他業務への展開可能性を基準に検討</strong>
+    - <strong>費用対効果は投資額あたりの削減コスト/時間で判断します。</strong>
+    - <strong>業務適合度は自社フローへの適用可否で評価します。</strong>
+    - <strong>拡張性は他業務への展開可能性を基準に検討します。</strong>
 `;
 
 interface WritingRequest {
@@ -1168,8 +1146,11 @@ ${
       // H2/H3 に番号付与（H2: "1. ", H3: "1-1. "）— 冪等
       const numberedText = numberArticleHeadings(formattedText);
 
+      // 太字・黄色マーカーを文の最後まで広げる — 冪等
+      const emphasizedText = normalizeEmphasis(numberedText);
+
       // 注釈・出典の段落を <small> で小さい文字サイズにする — 冪等
-      return wrapAnnotationsInSmall(numberedText);
+      return wrapAnnotationsInSmall(emphasizedText);
     } catch (error) {
       clearInterval(progressInterval);
       throw error;

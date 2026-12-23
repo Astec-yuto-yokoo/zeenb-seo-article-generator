@@ -9,6 +9,7 @@ import { checkFactsForSection, type FactInfo } from './factCheckService';
 import { getCompanyInfo, generateCompanyContext } from './companyService';
 import { numberArticleHeadings } from '../utils/headingNumberer';
 import { wrapAnnotationsInSmall } from '../utils/annotationFormatter';
+import { EMPHASIS_RULES, normalizeEmphasis } from '../utils/emphasisFormatter';
 
 const apiKey = import.meta.env.VITE_GEMINI_API_KEY || process.env.GEMINI_API_KEY;
 if (!apiKey) {
@@ -267,7 +268,8 @@ ${targetCharCount}文字（厳守）
 
 【執筆ルール】
 1. 必ず${targetCharCount}文字程度で執筆（±10%以内）
-2. HTML形式で出力（h2, h3, p, ul, li, strong タグを使用）
+2. HTML形式で出力（h2, h3, p, ul, li, strong タグと、最重要の文だけ <span class="marker"> を使用）
+${EMPHASIS_RULES}
 3. 検索意図「${keyword}」に自然につながる内容
 4. 具体的な料金は記載しない
 5. 無料相談への誘導にフォーカス
@@ -310,7 +312,8 @@ ${targetCharCount}文字（厳守）
 
 【執筆ルール】
 1. 必ず${targetCharCount}文字程度で執筆（±10%以内）
-2. HTML形式で出力（h2, h3, p, ul, li, strong タグを使用）
+2. HTML形式で出力（h2, h3, p, ul, li, strong タグと、最重要の文だけ <span class="marker"> を使用）
+${EMPHASIS_RULES}
 3. 前のセクションから自然に続くように書く
 4. PREP法の構造を使うが、ラベルは絶対に使用禁止：
    【禁止例】
@@ -673,6 +676,7 @@ export async function generateArticleBySection(
 
   // H2/H3 に番号付与（H2: "1. ", H3: "1-1. "）— 冪等
   htmlContent = numberArticleHeadings(htmlContent);
+  htmlContent = normalizeEmphasis(htmlContent);
   htmlContent = wrapAnnotationsInSmall(htmlContent);
 
   // 5. タイトルとメタディスクリプションを生成

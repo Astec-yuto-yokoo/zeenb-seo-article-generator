@@ -124,6 +124,11 @@ code {
   background-color: #f0f4f8;
 }
 
+/* 最重要の文の黄色マーカー（本番は WordPress テーマの .marker が適用される） */
+.article-content p .marker {
+  background: linear-gradient(transparent 50%, #ffff66 0%);
+}
+
 /* CTAボックススタイル */
 .cta-box {
   background: linear-gradient(135deg, #e0f2fe 0%, #bfdbfe 100%);

@@ -37,6 +37,7 @@ import { slackNotifier } from "../services/slackNotificationService";
 import { extractCautionNotes } from "../utils/extractCautionNotes";
 import { numberArticleHeadings, buildOutlineLabels } from "../utils/headingNumberer";
 import { wrapAnnotationsInSmall } from "../utils/annotationFormatter";
+import { normalizeEmphasis } from "../utils/emphasisFormatter";
 import { generateSlug } from "../services/slugGenerator";
 
 /**
@@ -98,6 +99,9 @@ function cleanupArticleContent(content: string): string {
 
   // H2/H3 見出しに番号付与（H2: "1. ", H3: "1-1. "）— 冪等
   cleaned = numberArticleHeadings(cleaned);
+
+  // 太字・黄色マーカーを文の最後まで広げる — 冪等
+  cleaned = normalizeEmphasis(cleaned);
 
   // 注釈・出典の段落を <small> で小さい文字サイズにする — 冪等
   cleaned = wrapAnnotationsInSmall(cleaned);
@@ -260,6 +264,7 @@ const ArticleWriter: React.FC<ArticleWriterProps> = ({
       const { fixWordPressListBlocks } = await import('../services/writingAgentV3');
       let cleaned = fixWordPressListBlocks(revisedHtml);
       cleaned = fixWordPressTableBlocks(cleaned);
+      cleaned = normalizeEmphasis(cleaned);
       cleaned = wrapAnnotationsInSmall(cleaned);
 
       setEditedContent(cleaned);
