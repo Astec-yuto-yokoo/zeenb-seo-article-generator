@@ -9,6 +9,8 @@
  *
  * <p> の外に出力された強調だけの行は、段落（<p>）で囲む。
  *
+ * 黄色マーカーは H2 ごとに最初の1文だけ残し、2文目以降は太字に下げる（H3 内も合算）。
+ *
  * 対象外:
  * - <p> 以外（見出し・表のセルなど）
  * - 「※」始まり・出典の段落
@@ -36,6 +38,7 @@ const SENTENCE_END = /[。！？]/;
 const OPEN_BRACKETS = "「『（(【";
 const CLOSE_BRACKETS = "」』）)】";
 const VOID_TAG = /^<(?:br|img|hr|wbr|input|!--)/i;
+const MARKER_CLASS = /class\s*=\s*["'](?:[^"']*\s)?marker(?:\s[^"']*)?["']/i;
 const BR_TAG = /^<br[\s/>]/i;
 
 function isBlank(atom: Atom): boolean {
@@ -61,7 +64,7 @@ function parseAtoms(inner: string): Atom[] {
         continue;
       }
       if (/^<span[\s>]/i.test(token)) {
-        const isMarker = /class\s*=\s*["'](?:[^"']*\s)?marker(?:\s[^"']*)?["']/i.test(token);
+        const isMarker = MARKER_CLASS.test(token);
         spanIsMarker.push(isMarker);
         if (isMarker) {
           markerDepth++;
@@ -200,10 +203,31 @@ function wrapBareEmphasisLines(html: string): string {
   );
 }
 
+/** 黄色マーカーを H2 ごとに最初の1文だけ残す。2文目以降は span だけを外し、太字は残す */
+function limitMarkersPerH2(html: string): string {
+  const spanIsRemoved: boolean[] = [];
+  let hasMarker = false;
+
+  return html.replace(/<!--[\s\S]*?-->|<h2(?=[\s>])|<span(?:\s[^>]*)?>|<\/span\s*>/gi, (tag) => {
+    if (tag.startsWith("<!--")) return tag;
+    if (/^<h2/i.test(tag)) {
+      hasMarker = false;
+      return tag;
+    }
+    if (tag.startsWith("</")) return spanIsRemoved.pop() ? "" : tag;
+
+    const isMarker = MARKER_CLASS.test(tag);
+    const remove = isMarker && hasMarker;
+    if (isMarker) hasMarker = true;
+    spanIsRemoved.push(remove);
+    return remove ? "" : tag;
+  });
+}
+
 export function normalizeEmphasis(html: string): string {
   if (!html) return html;
 
-  return wrapBareEmphasisLines(html).replace(
+  const normalized = wrapBareEmphasisLines(html).replace(
     /(<p(?:\s[^>]*)?>)([\s\S]*?)(<\/p>)/gi,
     function (whole: string, open: string, inner: string, close: string) {
       if (!/<(?:strong|b)[\s>]|\bmarker\b/i.test(inner)) return whole;
@@ -221,4 +245,6 @@ export function normalizeEmphasis(html: string): string {
       return open + parts.join("") + close;
     }
   );
+
+  return limitMarkersPerH2(normalized);
 }
